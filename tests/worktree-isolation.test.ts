@@ -187,8 +187,8 @@ test("native delivery owner launches sequential fresh code leaves in its admitte
     for (const [role, model, thinking] of [
       ["worker", "cloudflare-ai-gateway/claude-opus-5-5", "high"],
       ["fixer", "cloudflare-ai-gateway/claude-opus-5-5", "low"],
-      ["reviewer", "cloudflare-ai-gateway/gpt-6.1-sol", "xhigh"],
-      ["reviewer-security", "cloudflare-ai-gateway/gpt-6.1-sol", "xhigh"],
+      ["reviewer", "cloudflare-ai-gateway/gpt-6.2-sol", "xhigh"],
+      ["reviewer-security", "cloudflare-ai-gateway/gpt-6.2-sol", "xhigh"],
     ]) {
       const result = await launch(owner, { name: role, role, cwd });
       const start = owner.pi.execCalls.findLast((call: string[]) => call[0] === "herdr" && call[2] === "start");
@@ -249,8 +249,8 @@ test("review families select configured native models through both launch surfac
     for (const role of ["reviewer", "reviewer-security"]) {
       for (const shortcut of [false, true]) {
         for (const [reviewFamily, model] of [
-          [undefined, "cloudflare-ai-gateway/gpt-6.1-sol"],
-          ["openai", "cloudflare-ai-gateway/gpt-6.1-sol"],
+          [undefined, "cloudflare-ai-gateway/gpt-6.2-sol"],
+          ["openai", "cloudflare-ai-gateway/gpt-6.2-sol"],
           ["anthropic", "cloudflare-ai-gateway/claude-opus-5-5"],
         ]) {
           if (shortcut) {
@@ -419,8 +419,8 @@ test("configuration and non-code leaves use native profiles and their venue with
     ["writer", "claude-fable-5-2", "medium"],
     ["scout", "claude-sonnet-5-5", "medium"],
     ["context-builder", "claude-sonnet-5-5", "medium"],
-    ["oracle", "gpt-6.1-sol", "high"],
-    ["debugger", "gpt-6-astra", "high"],
+    ["oracle", "gpt-6.2-sol", "high"],
+    ["debugger", "gpt-6.2-astra", "high"],
   ]) {
     const result = await launch(owner, { role, cwd });
     const start = owner.pi.execCalls.findLast((call: string[]) => call[0] === "herdr" && call[2] === "start");
@@ -786,7 +786,7 @@ test("Delivery Lead uses the supplied native tree without a second worktree or p
   assert.equal(existsSync(join(key, "pawprint-writer.lock")), false);
   assert.equal(parent.pi.execCalls.some((call: string[]) => call.includes("add") && call.includes("worktree")), false);
   const start = parent.pi.execCalls.find((call: string[]) => call[0] === "herdr" && call[2] === "start");
-  assert.equal(start[start.indexOf("--model") + 1], "cloudflare-ai-gateway/gpt-6-astra");
+  assert.equal(start[start.indexOf("--model") + 1], "cloudflare-ai-gateway/gpt-6.2-astra");
   const contract = start[start.indexOf("--append-system-prompt") + 1];
   assert.equal(contract, new URL("../agent/configs/delivery-lead.md", import.meta.url).pathname);
   assert.match(readFileSync(contract, "utf8"), /^# Delivery Lead/);

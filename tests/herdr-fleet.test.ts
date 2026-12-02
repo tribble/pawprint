@@ -156,7 +156,7 @@ test("/delegate: tab in MY workspace → explicit profile → pane-targeted task
   ]);
   const start = calls(pi)[2];
   assert.deepEqual(start.slice(0, 13), ["herdr", "agent", "start", "scout", "--kind", "pi", "--pane", "wH:p2", "--timeout", "60000", "--", "--name", "scout"]);
-  assert.equal(start[start.indexOf("--model") + 1], "cloudflare-ai-gateway/gpt-6-astra");
+  assert.equal(start[start.indexOf("--model") + 1], "cloudflare-ai-gateway/gpt-6.2-astra");
   assert.equal(start[start.indexOf("--thinking") + 1], "high");
   assert.match(readFileSync(start[start.indexOf("--append-system-prompt") + 1], "utf8"), /Coder/);
   const [prompt, ...rest] = calls(pi)[3].slice(4);
@@ -238,7 +238,7 @@ test("/ws <repo-id> <slug>: explicit id + slug → no model call, de-duped label
     const start = calls(pi)[2];
     assert.deepEqual(start.slice(0, 13), ["herdr", "agent", "start", "fix-flaky-tests-coordinator-2", "--kind", "pi", "--pane", "p3", "--timeout", "60000", "--", "--name", "fix-flaky-tests-coordinator-2"]);
     assert.equal(calls(pi).length, 3);
-    assert.equal(start[start.indexOf("--model") + 1], "cloudflare-ai-gateway/gpt-6-astra");
+    assert.equal(start[start.indexOf("--model") + 1], "cloudflare-ai-gateway/gpt-6.2-astra");
     assert.equal(start[start.indexOf("--thinking") + 1], "medium");
     assert.match(readFileSync(start[start.indexOf("--append-system-prompt") + 1], "utf8"), /Coordinator/);
     assert.match(start.at(-1), /interactive/);
@@ -648,7 +648,7 @@ test("invalid or missing source role profiles fail before any herdr call", async
   try {
     for (const [profile, error] of [
       [undefined, /missing coder profile/],
-      [{ model: "gpt-6-astra", thinking: "high", instructionsFile: "valid.md" }, /qualified provider\/model/],
+      [{ model: "gpt-6.2-astra", thinking: "high", instructionsFile: "valid.md" }, /qualified provider\/model/],
       [{ model: "provider/id", thinking: "extreme", instructionsFile: "valid.md" }, /thinking is invalid/],
       [{ model: "provider/id", thinking: "high", instructionsFile: "" }, /instructionsFile must name/],
       [{ model: "provider/id", thinking: "high", instructionsFile: "empty.md" }, /instruction file must be nonempty/],
