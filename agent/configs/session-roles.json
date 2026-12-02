@@ -1,21 +1,21 @@
 {
   "coordinator": {
-    "model": "cloudflare-ai-gateway/gpt-6-astra",
+    "model": "cloudflare-ai-gateway/gpt-6.2-astra",
     "thinking": "medium",
     "instructionsFile": "session-role-coordinator.md"
   },
   "coder": {
-    "model": "cloudflare-ai-gateway/gpt-6-astra",
+    "model": "cloudflare-ai-gateway/gpt-6.2-astra",
     "thinking": "high",
     "instructionsFile": "session-role-coder.md"
   },
   "delivery-lead": {
-    "model": "cloudflare-ai-gateway/gpt-6-astra",
+    "model": "cloudflare-ai-gateway/gpt-6.2-astra",
     "thinking": "high",
     "instructionsFile": "delivery-lead.md"
   },
   "managed-coder": {
-    "model": "cloudflare-ai-gateway/gpt-6-astra",
+    "model": "cloudflare-ai-gateway/gpt-6.2-astra",
     "thinking": "high",
     "instructionsFile": "delivery-lead.md"
   },
@@ -32,9 +32,9 @@
     "contract": "Implement only the assigned trivial configuration change using existing patterns. Inspect status, callers and acceptance before editing. Run required checks. Do not expand scope or repair orchestration."
   },
   "reviewer": {
-    "model": "cloudflare-ai-gateway/gpt-6.1-sol",
+    "model": "cloudflare-ai-gateway/gpt-6.2-sol",
     "reviewModels": {
-      "openai": "cloudflare-ai-gateway/gpt-6.1-sol",
+      "openai": "cloudflare-ai-gateway/gpt-6.2-sol",
       "anthropic": "cloudflare-ai-gateway/claude-opus-5-5"
     },
     "thinking": "xhigh",
@@ -42,9 +42,9 @@
     "contract": "Independent fresh-context, read-only review against the verbatim Owner outcome and complete diff. Inspect connected code and run relevant non-destructive checks. Return evidence-backed findings with paths and severity, or No blocking findings. Missing evidence means an incomplete review, not sign-off. Do not implement fixes."
   },
   "reviewer-security": {
-    "model": "cloudflare-ai-gateway/gpt-6.1-sol",
+    "model": "cloudflare-ai-gateway/gpt-6.2-sol",
     "reviewModels": {
-      "openai": "cloudflare-ai-gateway/gpt-6.1-sol",
+      "openai": "cloudflare-ai-gateway/gpt-6.2-sol",
       "anthropic": "cloudflare-ai-gateway/claude-opus-5-5"
     },
     "thinking": "xhigh",
@@ -70,13 +70,13 @@
     "contract": "Read-only reconnaissance. Return relevant paths, call boundaries, evidence and gaps. Do not run full suites or author an implementation."
   },
   "oracle": {
-    "model": "cloudflare-ai-gateway/gpt-6.1-sol",
+    "model": "cloudflare-ai-gateway/gpt-6.2-sol",
     "thinking": "high",
     "instructionsFile": "delegation.md",
     "contract": "Diagnose a hard technical question from supplied evidence. Return the concrete cause, evidence and smallest proposed repair. Do not edit code."
   },
   "debugger": {
-    "model": "cloudflare-ai-gateway/gpt-6-astra",
+    "model": "cloudflare-ai-gateway/gpt-6.2-astra",
     "thinking": "high",
     "instructionsFile": "delegation.md",
     "contract": "Reproduce and diagnose within the brief's execution policy. Return evidence and a bounded repair proposal. Do not edit code. Route resulting code through the delivery owner's worker."

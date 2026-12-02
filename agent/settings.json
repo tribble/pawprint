@@ -1,6 +1,6 @@
 {
   "defaultProvider": "cloudflare-ai-gateway",
-  "defaultModel": "cloudflare-ai-gateway/gpt-6-astra",
+  "defaultModel": "cloudflare-ai-gateway/gpt-6.2-astra",
   "defaultThinkingLevel": "medium",
   "quietStartup": true,
   "steeringMode": "all",
@@ -23,7 +23,7 @@
     "keepRecentTokens": 40000
   },
   "enabledModels": [
-    "cloudflare-ai-gateway/gpt-6-astra",
+    "cloudflare-ai-gateway/gpt-6.2-astra",
     "cloudflare-ai-gateway/claude-opus-5-5",
     "cloudflare-ai-gateway/claude-fable-5-2",
     "cloudflare-ai-gateway/accounts/fireworks/models/kimi-k3",
@@ -32,7 +32,7 @@
     "cloudflare-ai-gateway/accounts/fireworks/models/deepseek-v4-pro",
     "cloudflare-ai-gateway/accounts/fireworks/models/qwen3p8-max",
     "cloudflare-ai-gateway/accounts/fireworks/models/minimax-m3",
-    "cloudflare-ai-gateway/gpt-6.1-sol"
+    "cloudflare-ai-gateway/gpt-6.2-sol"
   ],
   "packages": [
     "git:github.com/tribble/pawprint",

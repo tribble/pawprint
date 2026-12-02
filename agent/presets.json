@@ -1,7 +1,7 @@
 {
   "plan": {
     "provider": "cloudflare-ai-gateway",
-    "model": "gpt-6.1-sol",
+    "model": "gpt-6.2-sol",
     "thinkingLevel": "xhigh",
     "tools": [
       "read",
