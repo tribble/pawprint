@@ -78,6 +78,11 @@ the version pinned in `~/.local/share/pi-runtime/version`, mise, `npm -g`, or a
 settings storage and the MCP merge is validated against pi's package. A
 `--only` naming either JSON file preflights pi's package before its first
 selected write and refuses when pi is missing.
+Installing the declared packages (`--apply`/`--all` on the default target)
+needs Pi >=1.7.0. Several pinned packages declare Node `^24.22.3 || >=26.13.1`,
+and `pi install` runs the `npm` found on PATH with that npm's Node. Put a
+matching Node first, e.g. `PATH="/opt/homebrew/opt/node/bin:$PATH" ./setup.sh --apply`;
+an older Node gets npm `EBADENGINE` warnings.
 
 `npm test` and `scripts/validate.sh` are my tooling — not needed to adopt
 anything. Questions or a broken piece
