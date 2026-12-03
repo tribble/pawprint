@@ -37,14 +37,12 @@
   "packages": [
     "git:github.com/tribble/pawprint",
     {
-      "source": "git:github.com/fitchmultz/pi-fitch-kit@14526a5e01fbe01d4f9bb3f9b81ef0e81d29b7d9",
+      "source": "git:github.com/fitchmultz/pi-fitch-kit@39bcbfc96340e4f55143ab9fa30662d9cf55ef7f",
       "extensions": [
         "extensions/anthropic-image-guard.ts",
         "extensions/session-name.ts"
       ],
-      "prompts": [
-        "prompts/audit/github-open-issues-prs.md"
-      ],
+      "prompts": [],
       "themes": [
         "themes/calm.json"
       ]

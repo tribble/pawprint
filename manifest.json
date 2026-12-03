@@ -14,7 +14,9 @@
     "configs/session-role-coordinator.md",
     "configs/session-role-coder.md",
     "configs/delivery-lead.md",
-    "configs/delegation.md"
+    "configs/delegation.md",
+    "prompts/github-open-issues-prs.md",
+    "prompts/github-open-issues-prs.LICENSE"
   ],
   "about": {
     "AGENTS.md": {
@@ -83,6 +85,15 @@
     "configs/delegation.md": {
       "does": "Native leaf contracts, messaging and owner continuation commands",
       "needs": ["pi-intercom"],
+      "personal": true
+    },
+    "prompts/github-open-issues-prs.md": {
+      "does": "`/github-open-issues-prs [owner]`: open issues and PRs in public non-fork repos",
+      "needs": ["gh or the GitHub API", "prompts/github-open-issues-prs.LICENSE"],
+      "personal": true
+    },
+    "prompts/github-open-issues-prs.LICENSE": {
+      "does": "MIT notice and source for the copied /github-open-issues-prs prompt",
       "personal": true
     }
   },
