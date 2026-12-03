@@ -50,4 +50,7 @@
 !agent/settings.json
 !agent/configs/
 !agent/configs/**
+!agent/prompts/
+!agent/prompts/github-open-issues-prs.md
+!agent/prompts/github-open-issues-prs.LICENSE
 *.bak-pawprint-*
