@@ -49,24 +49,24 @@
         "themes/calm.json"
       ]
     },
-    "git:github.com/fitchmultz/pi-apply-edits@39d81622ab372309e5d2f87570bb5dc43919d551",
+    "git:github.com/fitchmultz/pi-apply-edits@ce35fa0113601e86be487ac56e73f89fd20a84ef",
     "git:github.com/fitchmultz/pi-todo-list@86fe85d0274c37f634b916e848c538c0f3cf0840",
-    "git:github.com/fitchmultz/pi-change-working-dir@c55109c12f23e240389719ae22c9240c846692fc",
-    "git:github.com/fitchmultz/pi-ctx-info@5f67439c2a197a313c47e005cf605afa8c3f54c2",
-    "git:github.com/fitchmultz/pi-tool-duration@a7690a7663e84204bb82b2a104ca040fd4067ac2",
+    "git:github.com/fitchmultz/pi-change-working-dir@f1a7cdb9060709de3fd1d4264a3441fd25a6bd81",
+    "git:github.com/fitchmultz/pi-ctx-info@b343de7cb466cbe02424cb2b1faeeedca7e6cd2e",
+    "git:github.com/fitchmultz/pi-tool-duration@b07ac86c872ab2a16dc102a55cfcc825e5557cf5",
     "git:github.com/fitchmultz/pi-edit-session-in-place@1b9a4d9b83757725a736f66f5c1a58557420b5c1",
-    "git:github.com/fitchmultz/pi-stash@ba31e06a1b7c9702da7bce8518d402bd969a091c",
-    "git:github.com/fitchmultz/pi-copy-message@ed244010e0a156abb9440ee11ac86039d5a7502c",
-    "git:github.com/fitchmultz/pi-calculator@07f45ba397ef2f3fb61c071ae91c2b620d6249c7",
+    "git:github.com/fitchmultz/pi-stash@6ce1ca7e68422b53af219ff492dbdfc9f4ca1e1b",
+    "git:github.com/fitchmultz/pi-copy-message@01a33b6d33019fb0b113802749fa69d9035f0cd6",
+    "git:github.com/fitchmultz/pi-calculator@d9fd613116f5542b54e780af97cdf6dc85d6e50a",
     {
-      "source": "git:github.com/fitchmultz/pi-agent-skills@68a3de6c391fcf35cfeb375b1920592cc33cfc7a",
+      "source": "git:github.com/fitchmultz/pi-agent-skills@79d7d44424952109b2b6ac13b20f3470611fafb6",
       "skills": ["-skills/lyrics"]
     },
-    "git:github.com/DietrichGebert/ponytail@96608e078b2d5ea607c5c3b8b5a54d1c1fba6846",
+    "git:github.com/DietrichGebert/ponytail@ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10",
     "git:github.com/fitchmultz/pi-agent-browser-native@4b5be5ec1a97a7afa40fffff3142c94bc8415601",
     "git:github.com/nicobailon/pi-intercom@02913edcd7b1bdb21b480852ff82f674d309c651",
     "npm:@nicknisi/pi-cloak@0.2.0",
-    "npm:@nicknisi/pi-answer@0.3.2"
+    "npm:@nicknisi/pi-answer@0.3.8"
   ],
   "theme": "system",
   "defaultProjectTrust": "ask"
