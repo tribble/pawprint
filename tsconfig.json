@@ -14,5 +14,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["tests/**/*.ts", "extensions/*.ts", "scripts/compare.ts", "scripts/apply-config.ts"]
+  "include": ["tests/**/*.ts", "extensions/*.ts", "agent/extensions/*.ts", "scripts/compare.ts", "scripts/apply-config.ts"]
 }

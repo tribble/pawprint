@@ -61,7 +61,7 @@
       "skills": ["-skills/lyrics"]
     },
     "git:github.com/DietrichGebert/ponytail@ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10",
-    "git:github.com/fitchmultz/pi-agent-browser-native@4b5be5ec1a97a7afa40fffff3142c94bc8415601",
+    "git:github.com/fitchmultz/pi-agent-browser-native@92637694651631e45dee29560b60f27914c97b06",
     "git:github.com/nicobailon/pi-intercom@02913edcd7b1bdb21b480852ff82f674d309c651",
     "npm:@nicknisi/pi-cloak@0.2.0",
     "npm:@nicknisi/pi-answer@0.3.8"
