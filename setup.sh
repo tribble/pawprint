@@ -238,6 +238,18 @@ apply_json() {  # <rel> (settings.json|mcp.json)
 
 # ------------------------------------------------------- --only: copy in ---
 if [ ${#only[@]} -gt 0 ]; then
+  # settings.json selects pi-agent-browser-native, which without pawprint's binding runs shared mode
+  # with whatever agent-browser is on PATH. The binding is copied first when selected (in any order);
+  # otherwise the target must already hold this exact binding, or nothing is written.
+  ab_ext=extensions/agent-browser-cli.ts
+  if printf '%s\n' "${only[@]}" | grep -qxF settings.json; then
+    if printf '%s\n' "${only[@]}" | grep -qxF "$ab_ext"; then
+      sel=("$ab_ext"); for rel in "${only[@]}"; do [ "$rel" = "$ab_ext" ] || sel+=("$rel"); done; only=("${sel[@]}")
+    elif ! { guard_paths "$PWD/agent/$ab_ext" "$target/$ab_ext" "$ab_ext" 2>/dev/null && cmp -s "$PWD/agent/$ab_ext" "$target/$ab_ext"; }; then
+      echo "REFUSED:       settings.json — its browser wrapper needs this checkout's $ab_ext in $target first; add $ab_ext to --only" >&2
+      exit 2
+    fi
+  fi
   # Backups are for adopters onto an ALTERNATE target; on the owner's live
   # dir — however spelled — --only never copies a live file (no snapshots).
   # Backups only on CONFIRMED difference: an identity error aborts — guessing
@@ -297,6 +309,8 @@ if [ "$dry" = 0 ]; then
   PAWPRINT_PI_PKG=$(node "$PWD/scripts/apply-config.ts" --resolve-pi)
   export PAWPRINT_PI_PKG
 fi
+# Manifest order: extensions/agent-browser-cli.ts precedes settings.json, so a refused binding copy
+# stops the apply before settings select the browser wrapper it binds.
 jq -r '.files[]' manifest.json | while IFS= read -r rel; do
   case "$rel" in
     settings.json|mcp.json) apply_json "$rel";;
@@ -329,6 +343,28 @@ else
       exit 1
     fi
   done <<< "$pkg_sources"
+  # The browser CLI is the exact upstream platform package that pawprint's package.json pins as an
+  # optional dependency: `pi install git:github.com/tribble/pawprint` puts it in that clone's
+  # node_modules, and agent/extensions/agent-browser-cli.ts binds the browser tool to it. npm can
+  # skip an optional package and still succeed, so check the bound binary's exit AND exact version.
+  ab_want="agent-browser $(jq -r '[.optionalDependencies // {} | to_entries[] | select(.key | startswith("@agent-browser/cli-")) | .value] | unique | if length == 1 then .[0] else error("agent-browser platform pins differ or are missing") end' "$PWD/package.json")"
+  ab_bin=$(node "$PWD/agent/extensions/agent-browser-cli.ts" "$target")
+  if ! ab_got=$("$ab_bin" --version 2>/dev/null) || [ "$ab_got" != "$ab_want" ]; then
+    echo "config applied, but the pinned agent-browser CLI is NOT installed — expected $ab_want at $ab_bin" >&2
+    echo "first clear what made npm skip it: an npm optional=false, omit=optional or dry-run setting (npm config list; npm_config_* in the environment), or the registry/network error in the pi install output above" >&2
+    if [ "$all" = 1 ]; then mode=all; else mode=apply; fi
+    # Pi's same-commit repair skips optional dependencies; only a fresh clone of this target's pawprint restores
+    # the CLI. Every printed argument is literal for bash and fish, and the re-run names this exact target.
+    # $PWD is this checkout (cd above), so the re-run is this setup.sh whatever the caller's cwd; printf
+    # keeps the formatted retry's backslashes as data (echo expands them under xpg_echo).
+    if retry=$(node "$PWD/agent/extensions/agent-browser-cli.ts" --reinstall "$target" "$PWD/setup.sh" "--$mode" --target "$target"); then
+      printf 'retry: %s   # deletes and re-clones the pawprint clone of this target (with any local changes in it) and its settings entry; restart Pi sessions afterwards\n' "$retry" >&2
+    else
+      echo "retry: the target path has a control character, so no command is printed — with PI_CODING_AGENT_DIR set to the target, run pi remove, then pi install, for git:github.com/tribble/pawprint; then re-run setup --$mode --target <the target>" >&2
+    fi
+    exit 1
+  fi
+  echo "installed:    $ab_want ($ab_bin)"
 fi
 # Helper CLIs are part of the print's normal apply, not the machine bootstrap.
 if [ "$dry" = 1 ] || [ "$imprint_only" = 1 ] || [ "$target" != "$HOME/.pi/agent" ]; then
@@ -362,8 +398,7 @@ fi
 : "${CLOUDFLARE_ACCOUNT_ID:?set it in ~/.config/fish/conf.d first — see README}"
 : "${CLOUDFLARE_GATEWAY_ID:?set it in ~/.config/fish/conf.d first — see README}"
 
-command -v agent-browser >/dev/null 2>&1 || npm install -g agent-browser
-agent-browser install >/dev/null 2>&1 || true   # browser runtime
+"$(node "$PWD/agent/extensions/agent-browser-cli.ts" "$target")" install >/dev/null 2>&1 || true   # browser runtime (Chrome for Testing) for the pinned CLI
 
 # ghostty: canonical config lives in this repo; install to the path Ghostty honors
 if [ -d /Applications/Ghostty.app ]; then

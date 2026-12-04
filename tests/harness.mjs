@@ -48,7 +48,9 @@ export function makePi(overrides = {}) {
       return (onHandlers.get(event) ?? []).length;
     },
     async emit(event, ev, ctx) {
-      for (const h of onHandlers.get(event) ?? []) await h(ev, ctx);
+      const results = [];
+      for (const h of onHandlers.get(event) ?? []) results.push(await h(ev, ctx));
+      return results;
     },
     registerCommand(name, def) {
       this.commands[name] = def;

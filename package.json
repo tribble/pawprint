@@ -9,6 +9,12 @@
     "prompts": ["./prompts"],
     "themes": ["./themes"]
   },
+  "optionalDependencies": {
+    "@agent-browser/cli-darwin-arm64": "0.45.0",
+    "@agent-browser/cli-darwin-x64": "0.45.0",
+    "@agent-browser/cli-linux-arm64-gnu": "0.45.0",
+    "@agent-browser/cli-linux-x64-gnu": "0.45.0"
+  },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
@@ -34,7 +40,7 @@
     "typescript": "7.0.2"
   },
   "scripts": {
-    "test": "oxlint extensions tests scripts/compare.ts scripts/apply-config.ts && tsc -p tsconfig.json && node --import ./tests/register.mjs --test tests/*.test.ts",
+    "test": "oxlint extensions agent/extensions tests scripts/compare.ts scripts/apply-config.ts && tsc -p tsconfig.json && node --import ./tests/register.mjs --test tests/*.test.ts",
     "typecheck": "tsc -p tsconfig.json"
   }
 }

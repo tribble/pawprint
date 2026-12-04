@@ -5,6 +5,7 @@
     "mcp.json",
     "models.json",
     "presets.json",
+    "extensions/agent-browser-cli.ts",
     "settings.json",
     "cloak.json",
     "configs/ws.json",
@@ -95,14 +96,17 @@
     "prompts/github-open-issues-prs.LICENSE": {
       "does": "MIT notice and source for the copied /github-open-issues-prs prompt",
       "personal": true
+    },
+    "extensions/agent-browser-cli.ts": {
+      "does": "binds the browser tool to pawprint's pinned CLI and per-root ephemeral browsers",
+      "needs": ["pi-agent-browser-native", "pawprint package (its pinned agent-browser CLI)"]
     }
   },
   "tools": [
     "pi",
     "node",
     "mise",
-    "gh",
-    "agent-browser"
+    "gh"
   ],
   "env": [
     "CLOUDFLARE_ACCOUNT_ID",

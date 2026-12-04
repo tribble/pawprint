@@ -79,7 +79,9 @@ settings storage and the MCP merge is validated against pi's package. A
 `--only` naming either JSON file preflights pi's package before its first
 selected write and refuses when pi is missing.
 Installing the declared packages (`--apply`/`--all` on the default target)
-needs Pi >=1.7.0. Several pinned packages declare Node `^24.22.3 || >=26.13.1`,
+needs Pi >=1.8.0, the browser wrapper's floor. Upgrade the Pi host first, then
+restart sessions: `/reload` cannot upgrade a running host. Several pinned
+packages declare Node `^24.22.3 || >=26.13.1`,
 and `pi install` runs the `npm` found on PATH with that npm's Node. Put a
 matching Node first, e.g. `PATH="/opt/homebrew/opt/node/bin:$PATH" ./setup.sh --apply`;
 an older Node gets npm `EBADENGINE` warnings.
@@ -335,8 +337,47 @@ git clone git@github.com:tribble/pawprint.git ~/work/pawprint
 pin; pi via npm if no `pi` exists yet), then applies the print onto
 `~/.pi/agent`, a **plain directory** (never a git worktree), then installs
 every package the applied `settings.json` declares (native `pi install
-<source> --no-approve` each, in order), installs the PR helper CLIs, then runs
-the rest of the machine machinery.
+<source> --no-approve` each, in order), checks the pinned agent-browser CLI,
+installs the PR helper CLIs, then runs the rest of the machine machinery.
+The browser tool's CLI is the exact upstream platform package that pawprint's
+`package.json` pins as an optional dependency (macOS and glibc Linux, x64 and arm64;
+tested on macOS arm64). `pi install git:github.com/tribble/pawprint` installs it from
+the root lock into the pawprint clone's `node_modules`, with no install script.
+`agent/extensions/agent-browser-cli.ts`, applied to `~/.pi/agent/extensions`, binds the
+browser tool to that binary through `PI_AGENT_BROWSER_BIN`, independent of any
+project's Node or PATH and of whether the clone exists. Setup then runs the bound
+binary and requires exit 0 and the exact pinned version; otherwise it exits nonzero.
+npm skips an optional package it cannot fetch or is told to omit, and still succeeds, and
+Pi's same-commit repair does not reinstall optional packages. So a failed Pi install or
+update can leave the CLI missing; the tool then reports the missing path, never a PATH or
+global binary. Setup and the tool error both print the repair for the agent dir that owns
+the missing binary: first clear the npm setting or registry fault, then run
+`env PI_CODING_AGENT_DIR=<agent dir> pi remove git:github.com/tribble/pawprint && env PI_CODING_AGENT_DIR=<agent dir> pi install git:github.com/tribble/pawprint`
+(setup appends its own re-run). That deletes and re-clones only that agent dir's pawprint
+clone, with any local changes in it, and its settings entry; restart Pi sessions afterwards.
+Upgrade the CLI by bumping pawprint's pin, not with npm or the CLI's own upgrade.
+The binding is applied before `settings.json`, which selects the browser wrapper. A refused
+binding copy stops the apply with the previous settings in place. `--only settings.json`
+copies the binding first when both are selected, in any order; otherwise it refuses unless
+the target already holds this checkout's binding.
+The same extension sets `PI_AGENT_BROWSER_MODE=ephemeral`: by default each root Pi
+session gets its own browser. A deliberate `--profile`, `--auto-connect`/`--cdp` or
+`--state`/`--restore` call leaves that isolation. Only a child that declares lineage the browser
+wrapper recognizes shares its root's browser: `PI_SUBAGENT_CHILD=1` with
+`PI_SUBAGENT_ROOT_SESSION_ID`, or equal `PI_INTERCOM_ROOT_SESSION_ID` and
+`PI_INTERCOM_PARENT_SESSION_ID`. Herdr pane leaves set neither, so each gets its
+own browser. A recognized mode or an absolute `PI_AGENT_BROWSER_BIN` in the
+environment wins; any other value falls back with a warning. In ephemeral mode the
+extension replaces the wrapper's shared-login prompt guidance with sign-in inside the
+root's own browser (`close`, then `--headed open <url>`). A missing-binary tool error names
+that repair for the private binary, or the variable to fix for an explicit override,
+instead of a global npm install.
+The CLI uses Chrome for Testing from `~/.agent-browser/browsers`, or else an
+installed Chrome, Chromium or Brave. `--all` attempts the
+Chrome for Testing download through the private CLI; `--apply` does not. Linux ARM64
+has no Chrome for Testing build and needs a system Chromium. The CLI warns when the
+cached Chrome is behind the stable release; its `agent-browser install` hint maps to
+`setup.sh --all` here, since `agent-browser` on PATH is not the private CLI.
 Source-only files copy from the checkout; `settings.json`/`mcp.json` merge
 field-aware: source
 values win per key, runtime-owned (changelog stamp, device id) and unmanaged
@@ -362,7 +403,7 @@ prints the plan and writes nothing — it needs no pi installation or bootstrap
 package/helper installs and the machine machinery.
 
 The machine machinery after the apply (skipped under `--dry-run` / `--config-only` /
-non-default target): agent-browser via npm, ghostty config
+non-default target): the pinned CLI's browser download (`agent-browser install`), ghostty config
 copy-out, gh-dash extension. Prereq: `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_GATEWAY_ID` set in
 `~/.config/fish/conf.d` (see the dotfiles repo's `pi.fish.template`).
 

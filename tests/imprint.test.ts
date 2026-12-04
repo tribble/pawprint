@@ -14,9 +14,10 @@ import {
   mkdirSync, writeFileSync, readFileSync, existsSync, linkSync,
   rmSync, chmodSync, readdirSync, lstatSync, readlinkSync, realpathSync, symlinkSync,
 } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { fixtureFiles, fixtureRepo, git, mktmp, piPackageDir, setupAll } from "./fixture.ts";
+import { agentBrowserBin, reinstallCommand } from "../agent/extensions/agent-browser-cli.ts";
 
 const REPO = join(import.meta.dirname, "..");
 const PRINT = join(REPO, "agent");
@@ -205,6 +206,7 @@ test("6. machinery installs from the LIVE settings.json: a package added to sour
     writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} \$*" >> "${trace}"\n`);
     chmodSync(join(bin, tool), 0o755);
   }
+  fakeCli(home, trace);
   // PAWPRINT_PI_PKG: the PATH-stubbed `mise` must not break the settings writer's pi-package resolution
   const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_ACCOUNT_ID: "x", CLOUDFLARE_GATEWAY_ID: "y", PAWPRINT_PI_PKG: piPackageDir() };
   const run = () => spawnSync("bash", [join(repo, "setup.sh"), "--all"], { encoding: "utf8", env });
@@ -286,7 +288,7 @@ test("12. --only: exactly the named files (+ backup of a differing one); unknown
   assert.equal(r.stderr.trim(), "configs/ws.json encodes tribble's own choices — read it before you keep it", "personal file warns, non-personal is silent");
   assert.ok(!r.stdout.includes("Manual steps remain") && r.stdout.includes("machine machinery: SKIPPED"));
 
-  const p = spawnSetup(["--target", t, "--only", "settings.json"]);
+  const p = spawnSetup(["--target", t, "--only", "settings.json", "extensions/agent-browser-cli.ts"]);
   assert.equal(p.status, 0);
   assert.equal(p.stderr.trim(), "settings.json encodes tribble's own choices — read it before you keep it");
   assert.ok(existsSync(join(t, "settings.json")), "personal file still installed");
@@ -307,7 +309,7 @@ test("12b. --only of settings.json/mcp.json shares the field-aware merge: manage
       "local-only": { command: "fake-server" },
     },
   }));
-  const r = spawnSetup(["--target", t, "--only", "settings.json", "mcp.json"]);
+  const r = spawnSetup(["--target", t, "--only", "settings.json", "mcp.json", "extensions/agent-browser-cli.ts"]);
   assert.equal(r.status, 0, r.stderr);
   const settings = JSON.parse(readFileSync(join(t, "settings.json"), "utf8"));
   assert.equal(settings.defaultModel, srcSettings.defaultModel, "managed value wins");
@@ -316,6 +318,43 @@ test("12b. --only of settings.json/mcp.json shares the field-aware merge: manage
   const mcp = JSON.parse(readFileSync(join(t, "mcp.json"), "utf8"));
   assert.deepEqual(mcp.mcpServers["slack-workos"], { ...srcMcp.mcpServers["slack-workos"], enabled: false });
   assert.deepEqual(mcp.mcpServers["local-only"], { command: "fake-server" }, "live-only server survives");
+});
+
+test("12i. the browser binding lands before settings.json selects its wrapper: a refused binding keeps the old settings; --only enforces it in any order", () => {
+  const ext = "extensions/agent-browser-cli.ts";
+  const oldSettings = JSON.stringify({ packages: ["git:github.com/fitchmultz/pi-agent-browser-native@old-pin"] });
+  const blocked = () => {   // a directory where the binding goes: imprint_copy refuses it
+    const t = join(mktmp("t12i"), "agent");
+    mkdirSync(join(t, ext), { recursive: true });
+    writeFileSync(join(t, "settings.json"), oldSettings);
+    return t;
+  };
+  for (const args of [["--apply", "--config-only"], ["--only", "settings.json", ext]]) {
+    const t = blocked();
+    const r = spawnSetup([...args, "--target", t]);
+    assert.notEqual(r.status, 0, args.join(" "));
+    assert.match(r.stderr, /REFUSED: +extensions\/agent-browser-cli\.ts — not a regular file/, args.join(" "));
+    assert.equal(readFileSync(join(t, "settings.json"), "utf8"), oldSettings, `${args.join(" ")}: the old wrapper pin stays`);
+  }
+
+  // settings.json alone: refused (also under --dry-run) unless this exact binding is already there
+  const t = join(mktmp("t12i-only"), "agent");
+  mkdirSync(t);
+  writeFileSync(join(t, "settings.json"), oldSettings);
+  for (const extra of [[], ["--dry-run"]]) {
+    const r = spawnSetup([...extra, "--target", t, "--only", "settings.json"]);
+    assert.equal(r.status, 2, extra.join(" "));
+    assert.match(r.stderr, /REFUSED: +settings\.json — its browser wrapper needs this checkout's extensions\/agent-browser-cli\.ts in .* first; add extensions\/agent-browser-cli\.ts to --only/);
+    assert.equal(readFileSync(join(t, "settings.json"), "utf8"), oldSettings);
+    assert.ok(!existsSync(join(t, ext)), "an unselected file is never copied");
+  }
+  mkdirSync(join(t, "extensions"));
+  writeFileSync(join(t, ext), "// another binding\n");
+  assert.equal(spawnSetup(["--target", t, "--only", "settings.json"]).status, 2, "a different binding does not count");
+  writeFileSync(join(t, ext), readFileSync(join(PRINT, ext)));
+  const r = spawnSetup(["--target", t, "--only", "settings.json"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.notEqual(readFileSync(join(t, "settings.json"), "utf8"), oldSettings, "applied once the exact binding is present");
 });
 
 test("13. no selector: bare setup.sh refuses (exit 2, pointer on stderr, target untouched); selector combos are refused too", () => {
@@ -423,6 +462,7 @@ exit 0
 `);
   for (const tool of ["gh", "agent-browser"]) writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} \\$*" >> "${trace}"\n`);
   for (const f of readdirSync(bin)) chmodSync(join(bin, f), 0o755);
+  fakeCli(home, trace);
   const env = {
     PATH: `${bin}:${realbin}:/usr/bin:/bin`,
     HOME: home,
@@ -503,6 +543,16 @@ test("6g. missing pi runtime: --apply and managed --only refuse before ANY write
 // 6c–6e: package installation after a successful apply, on the DEFAULT live
 // target (a synthetic HOME). `pi` and the machinery tools are PATH stubs that
 // trace every invocation ($TRACE comes from the env) — no real installs, ever.
+// The pinned CLI as `pi install` would leave it in the pawprint clone: `--version` answers (and
+// exits) as given; anything else traces `bound-agent-browser <args>`, so PATH's stub never stands in.
+const AB_VERSION = `agent-browser ${Object.values(JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).optionalDependencies as Record<string, string>)[0]}`;
+function fakeCli(home: string, trace: string, version = AB_VERSION, code = 0) {
+  const bin = agentBrowserBin(join(home, ".pi", "agent"));
+  mkdirSync(dirname(bin), { recursive: true });
+  writeFileSync(bin, `#!/bin/sh\nif [ "$1" = --version ]; then echo "${version}"; exit ${code}; fi\necho "bound-agent-browser $*" >> "${trace}"\n`);
+  chmodSync(bin, 0o755);
+  return bin;
+}
 const srcPackageEntries: (string | { source: string })[] = JSON.parse(readFileSync(join(PRINT, "settings.json"), "utf8")).packages;
 const srcPackageSources = srcPackageEntries.map((p) => (typeof p === "string" ? p : p.source));
 function pkgStubHome(piStub: string) {
@@ -514,6 +564,7 @@ function pkgStubHome(piStub: string) {
     writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} \$*" >> "$TRACE"\n`);
   }
   for (const f of readdirSync(bin)) chmodSync(join(bin, f), 0o755);
+  fakeCli(home, trace);
   const env = {
     ...process.env,
     HOME: home,
@@ -629,6 +680,72 @@ test("PR helper installation refuses symlink and hardlink destinations without a
   }
 });
 
+test("6h. after the package installs, setup requires the pinned CLI's exit 0 AND exact version, else stops with the reinstall retry", () => {
+  const repo = fixtureFiles();
+  const ok = pkgStubHome('#!/bin/sh\necho "pi $*" >> "$TRACE"\n');
+  const bin = agentBrowserBin(ok.live);
+  const good = spawnSync("bash", [join(repo, "setup.sh"), "--apply"], { encoding: "utf8", env: ok.env });
+  assert.equal(good.status, 0, good.stderr + good.stdout);
+  assert.ok(good.stdout.includes(`installed:    ${AB_VERSION} (${bin})`), good.stdout);
+  for (const [what, prepare] of [
+    ["missing (npm skipped the optional package)", (home: string) => rmSync(agentBrowserBin(join(home, ".pi", "agent")))],
+    ["another version", (home: string, trace: string) => fakeCli(home, trace, "agent-browser 0.44.0")],
+    ["the pinned version printed by a failing run", (home: string, trace: string) => fakeCli(home, trace, AB_VERSION, 1)],
+  ] as const) {
+    const { home, trace, env } = pkgStubHome('#!/bin/sh\necho "pi $*" >> "$TRACE"\n');
+    prepare(home, trace);
+    const r = spawnSync("bash", [join(repo, "setup.sh"), "--apply"], { encoding: "utf8", env });
+    assert.equal(r.status, 1, `${what}: ${r.stdout}`);
+    assert.ok(r.stderr.includes(`config applied, but the pinned agent-browser CLI is NOT installed — expected ${AB_VERSION} at ${agentBrowserBin(join(home, ".pi", "agent"))}`), `${what}: ${r.stderr}`);
+    const live = join(home, ".pi", "agent");
+    assert.ok(r.stderr.includes(`retry: ${reinstallCommand(live, [join(repo, "setup.sh"), "--apply", "--target", live])}   # deletes and re-clones`), `${what}: ${r.stderr}`);
+    assert.match(r.stderr, /first clear what made npm skip it/, what);
+    assert.equal(existsSync(join(home, ".local/bin/pr-note")), false, `${what}: stops before the helper installs`);
+  }
+});
+
+test("6i. setup's printed CLI retry, run literally from another cwd in bash and fish under a conflicting PAWPRINT_TARGET and PI_CODING_AGENT_DIR, repairs only its target with its own checkout", () => {
+  const fish = spawnSync("sh", ["-c", "command -v fish"], { encoding: "utf8" }).stdout.trim();
+  const rel = agentBrowserBin("/X").slice(3);   // the pinned binary under an agent dir
+  // fixture pi: `remove` marks the dir; a later pawprint `install` there puts back a working CLI
+  const stub = `#!/bin/sh
+echo "pi dir=$PI_CODING_AGENT_DIR :: $*" >> "$TRACE"
+case "$1 $2" in
+  "remove git:github.com/tribble/pawprint") : > "$PI_CODING_AGENT_DIR/.removed";;
+  "install git:github.com/tribble/pawprint") if [ -e "$PI_CODING_AGENT_DIR/.removed" ]; then
+    mkdir -p "$(dirname "$PI_CODING_AGENT_DIR/${rel}")"; printf '#!/bin/sh\\necho "${AB_VERSION}"\\n' > "$PI_CODING_AGENT_DIR/${rel}"; chmod 755 "$PI_CODING_AGENT_DIR/${rel}"; fi;;
+esac
+`;
+  for (const shell of ["bash", ...(fish ? [fish] : [])]) {
+    const repo = fixtureFiles();
+    const { trace, env } = pkgStubHome(stub);
+    const home = join(mktmp("w6i-home"), "h\\o'me");   // the intended target's path holds a literal backslash
+    const live = join(home, ".pi", "agent");
+    mkdirSync(live, { recursive: true });
+    const sentinel = join(mktmp("w6i-other"), "agent");
+    mkdirSync(sentinel, { recursive: true });
+    writeFileSync(join(sentinel, "settings.json"), "SENTINEL\n");
+    const cwd = mktmp("w6i-cwd");   // the retry runs from here, next to a read-back decoy setup.sh
+    writeFileSync(join(cwd, "setup.sh"), '#!/bin/sh\necho "decoy $*" > "$(dirname "$0")/DECOY-RAN"\n');
+    chmodSync(join(cwd, "setup.sh"), 0o755);
+    const [sentinelBefore, cwdBefore] = [manifest(sentinel), manifest(cwd)];
+    const other = { ...env, HOME: home, PAWPRINT_TARGET: sentinel, PI_CODING_AGENT_DIR: sentinel };
+    // relative invocation, with bash's xpg_echo on (echo would expand the retry's backslashes)
+    const first = spawnSync("bash", ["-O", "xpg_echo", "./setup.sh", "--apply", "--target", live], { encoding: "utf8", env: other, cwd: repo });
+    assert.equal(first.status, 1, first.stdout + first.stderr);
+    const retry = /^retry: (.*?) {3}# /m.exec(first.stderr)?.[1];
+    assert.equal(retry, reinstallCommand(live, [join(repo, "setup.sh"), "--apply", "--target", live]), first.stderr);
+    writeFileSync(trace, "");
+    const r = spawnSync(shell, [...(shell === "bash" ? [] : ["--no-config"]), "-c", retry!], { encoding: "utf8", env: other, cwd });
+    assert.equal(r.status, 0, `${shell}: ${retry}\n${r.stdout}${r.stderr}`);
+    assert.ok(r.stdout.includes(`installed:    ${AB_VERSION} (${agentBrowserBin(live)})`), r.stdout);
+    const pi = readFileSync(trace, "utf8").split("\n").filter((l) => l.startsWith("pi "));
+    assert.ok(pi.length > 2 && pi.every((l) => l.startsWith(`pi dir=${live} :: `)), pi.join("\n"));
+    assert.deepEqual(manifestDiff(sentinelBefore, manifest(sentinel)), [], `${shell}: the other agent dir is untouched`);
+    assert.deepEqual(manifestDiff(cwdBefore, manifest(cwd)), [], `${shell}: the decoy setup.sh never ran`);
+  }
+});
+
 test("6f. --all package failure: the printed retry preserves --all; following it runs the remaining machinery, no false completion", () => {
   const repo = fixtureFiles();
   // pi fails on pi-stash exactly once (marker file): the retry succeeds
@@ -652,7 +769,8 @@ test("6f. --all package failure: the printed retry preserves --all; following it
   assert.equal(retried.status, 0, retried.stderr + retried.stdout);
   assert.match(retried.stdout, /Done\./);
   const after = readFileSync(trace, "utf8");
-  assert.ok(after.includes("agent-browser install"), "retry ran the remaining machinery (agent-browser)");
+  assert.match(after, /^bound-agent-browser install$/m, "retry ran the remaining machinery (the pinned CLI's browser download)");
+  assert.doesNotMatch(after, /^agent-browser /m, "never the agent-browser on PATH");
   assert.ok(after.includes("gh extension install"), "retry ran the remaining machinery (gh)");
 });
 
