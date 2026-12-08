@@ -64,6 +64,15 @@
     "alto": {
       "url": "https://mcp.workos.cloud/mcp",
       "exposure": "codemode"
+    },
+    "greptile": {
+      "url": "https://api.greptile.com/mcp",
+      "exposure": "hidden",
+      "toolExposure": {
+        "get_me": "codemode",
+        "list_code_reviews": "codemode",
+        "get_code_review": "codemode"
+      }
     }
   }
 }

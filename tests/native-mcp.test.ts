@@ -1,12 +1,13 @@
 // native-mcp.test.ts — the native MCP contract (pi's built-in MCP).
 // Durable desired-state checks only: nothing here
 // reads git HEAD, so the suite stays green once this branch becomes HEAD.
-// agent/mcp.json: all 11 servers with exact URLs, validated by the REAL
+// agent/mcp.json: all 12 servers with exact URLs, validated by the REAL
 // local Pi SDK parser (validateMcpServerConfig — no connections, no
 // header-command execution), Slack's clientId + exact callbackUrl and its
 // public direct-tool selection, horizon/alto publishing endpoint +
 // codemode exposure only (owner decision: no internal tool inventories in
-// tracked files), GitHub's auth as the documented whole-value command header.
+// tracked files), GitHub's auth as the documented whole-value command header,
+// Greptile as native OAuth with hidden default exposure and three read tools.
 // settings.json: codemode additive. agent/mcp-auth.json
 // stays default-deny ignored; cloak.json masks every persisted native secret
 // field — fake strings only, through the REAL local pi-cloak.
@@ -27,6 +28,7 @@ const readJson = (rel: string) => JSON.parse(readFileSync(join(AGENT, rel), "utf
 type NativeParser = {
   validateMcpServerConfig: (name: string, raw: unknown) => unknown; // config copy, or error string
   mcpNamespace: (server: string) => string;
+  getMcpToolExposure: (config: unknown, toolName: string) => string;
 };
 const parser = (await import(pathToFileURL(join(piPackageDir(), "dist/core/mcp-servers.js")).href)) as NativeParser;
 
@@ -42,6 +44,7 @@ const SERVERS: Record<string, string> = {
   datadog: "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp",
   horizon: "https://horizon.workos.tools/mcp",
   alto: "https://mcp.workos.cloud/mcp",
+  greptile: "https://api.greptile.com/mcp",
 };
 
 const SLACK_DIRECT_TOOLS = [
@@ -59,14 +62,14 @@ const SLACK_DIRECT_TOOLS = [
   "slack_get_reactions",
 ];
 
-test("agent/mcp.json: exactly the 11 servers with exact URLs, each accepted by the local native parser", () => {
+test("agent/mcp.json: exactly the 12 servers with exact URLs, each accepted by the local native parser", () => {
   const servers = readJson("mcp.json").mcpServers;
   assert.deepEqual(Object.keys(servers).sort(), Object.keys(SERVERS).sort());
   for (const [name, url] of Object.entries(SERVERS)) {
     assert.equal(servers[name].url, url, `${name} url`);
     const result = parser.validateMcpServerConfig(name, servers[name]);
     assert.ok(typeof result !== "string", `${name}: ${result}`);
-    assert.equal(servers[name].exposure, "codemode", `${name} exposure`);
+    assert.equal(servers[name].exposure, name === "greptile" ? "hidden" : "codemode", `${name} exposure`);
     const toolExposure = (servers[name] as { toolExposure?: Record<string, unknown> }).toolExposure;
     if (toolExposure) assert.ok(!("*" in toolExposure), `${name}: no wildcard direct exposure`);
   }
@@ -105,6 +108,23 @@ test("horizon/alto: codemode exposure only — no toolExposure, no published int
 test("github: Authorization is the documented whole-value command header (never executed here)", () => {
   const github = readJson("mcp.json").mcpServers.github;
   assert.deepEqual(github.headers, { Authorization: "!echo Bearer $(gh auth token)" });
+});
+
+test("greptile: native OAuth only, hidden by default, exactly three read tools in codemode", () => {
+  const greptile = readJson("mcp.json").mcpServers.greptile;
+  // No headers/auth/oauth: Pi's native browser sign-in applies, and no credential lives here.
+  assert.deepEqual(Object.keys(greptile).sort(), ["exposure", "toolExposure", "url"]);
+  assert.deepEqual(greptile.toolExposure, {
+    get_me: "codemode",
+    list_code_reviews: "codemode",
+    get_code_review: "codemode",
+  });
+  const parsed = parser.validateMcpServerConfig("greptile", greptile);
+  assert.ok(typeof parsed !== "string", `greptile: ${parsed}`);
+  for (const tool of ["get_me", "list_code_reviews", "get_code_review"]) {
+    assert.equal(parser.getMcpToolExposure(parsed, tool), "codemode", tool);
+  }
+  assert.equal(parser.getMcpToolExposure(parsed, "trigger_code_review"), "hidden");
 });
 
 test("settings.json: defaultTools additively enables codemode and filesystem tools", () => {

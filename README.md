@@ -378,6 +378,14 @@ Chrome for Testing download through the private CLI; `--apply` does not. Linux A
 has no Chrome for Testing build and needs a system Chromium. The CLI warns when the
 cached Chrome is behind the stable release; its `agent-browser install` hint maps to
 `setup.sh --all` here, since `agent-browser` on PATH is not the private CLI.
+
+Before applying `mcp.json`, check `.mcpServers.greptile` in the target's
+`mcp.json` (target: `--target`, else `$PAWPRINT_TARGET`, else `~/.pi/agent`).
+Apply only when that file is absent, has no `greptile` key, or its `greptile`
+entry exactly matches the one in `agent/mcp.json`. Otherwise stop before
+applying: delete nothing and print no field values. The field-aware merge would
+keep any legacy headers or tool exposures in that entry.
+
 Source-only files copy from the checkout; `settings.json`/`mcp.json` merge
 field-aware: source
 values win per key, runtime-owned (changelog stamp, device id) and unmanaged
@@ -411,6 +419,9 @@ Manual steps after setup: `/login cloudflare-ai-gateway` (or env) ·
 `pi mcp login <server>` per OAuth server in `agent/mcp.json` (native MCP;
 first run needs fresh browser sign-ins;
 tokens land in the ignored `~/.pi/agent/mcp-auth.json`) · `/trust` per project.
+
+Greptile signs in with `/mcp login greptile` inside Pi after apply and
+`/reload`, not with `pi mcp login`.
 
 ## Retiring the worktree
 
