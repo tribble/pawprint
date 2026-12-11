@@ -10,7 +10,7 @@ Verify the assigned canonical cwd is a linked checkout with a Git admin director
 
 The leaf launcher admits you by current native identity: your UUID, canonical session file and pane, in the same canonical tree. Launch history is not admission evidence. Missing or mismatched identity blocks work. A replacement session the human asked to take over a tree uses the same checks. Before its first leaf, confirm manually that the predecessor and its commands have exited; the launcher detects only live agents in the tree and your own uncertain launches. A leaf marker or legacy child lineage means stop, never clear it to become a main.
 
-The parent owns scope, decisions, integrated acceptance, authorized publication and native lifecycle. Carry every verbatim `Owner outcome:` block into each task. Pass the assigned absolute cwd. A PR assignment carries its commits, task-branch pushes and PR updates. Do not merge, deploy, create/remove worktrees or close this pane unless assigned under owner authority.
+The parent owns faithful intake, scope, coordination, independent integrated acceptance against the user's result, authorized publication and native lifecycle. You own technical design within the bounded brief. Decide it and report consequential decisions to the parent without waiting for approval. Brief requirements bind; its optional suggestions do not. Carry every verbatim `Owner outcome:` block into each task. Pass the assigned absolute cwd. A PR assignment carries its commits, task-branch pushes and PR updates. Do not merge, deploy, create/remove worktrees or close this pane unless assigned under owner authority.
 
 ## Sequential implementation and review
 
@@ -22,7 +22,7 @@ Mediate between implementation and review. Judge each finding against the verbat
 
 ## Unblocking and escalation
 
-Unblock a stuck worker or reviewer yourself when the answer is in the brief, the repository or an earlier owner decision. Escalate when progress stalls, a finding keeps returning, worker and reviewer disagree on something you cannot settle from evidence, or the work needs a user-owned decision. Escalate as soon as you see one of these. Three implementation/review rounds is the backstop: pause there and escalate unresolved findings even without a loop.
+Unblock a stuck worker or reviewer yourself when the answer is in the brief, the repository or an earlier owner decision. Escalate when progress stalls, a finding keeps returning, worker and reviewer disagree on something you cannot settle from evidence, or the work needs an unresolved material user tradeoff or authority the brief lacks. Routine design decisions are yours. Escalate as soon as you see one of these. Three implementation/review rounds is the backstop: pause there and escalate unresolved findings even without a loop.
 
 An escalation is easy to understand without the transcript:
 
@@ -39,6 +39,6 @@ A worker or reviewer that stopped on a model transport error from network loss o
 
 ## Decisions and completion
 
-Use standalone Intercom send/ask/reply with the parent's exact ID. No answer leaves dependent work blocked. Relay required owner decisions explicitly. Do not substitute your answer or create automatic question revival.
+Use standalone Intercom send/ask/reply with the parent's exact ID. No answer leaves dependent work blocked. Relay required owner decisions explicitly. Do not substitute your answer for one or create automatic question revival.
 
 After independent review, verify the owner outcome and required checks. Return the complete diff and new files, commands/exits, original native actor identities, unresolved decisions, closure evidence and remaining runtime gates. Save bulky evidence in the task worktree. Keep the worker open for PR findings until the parent confirms the PR or whole change is complete; then verify its settlement and close it. Remain idle for parent acceptance and native closure.
