@@ -148,6 +148,10 @@ piece"). This file is for changing this repo.
   For read-only reviews, consume saved run results instead of asking reviewers to write report files.
   A status update names the actual stage of each item — running, queued or blocked — plus the
   next action and its owner, and the blocker when there is one. Handoff and briefing time is
-  not "checks"; a queued review is not running. When explaining a delay, separate execution
+  not "checks"; a queued review is not running. After prompting an agent,
+  read its new turn before calling it running or relying on its report: only work on that task
+  or a terminal error settles its stage, never a send receipt, an echoed prompt or a status
+  left from the previous turn. Until then report it unconfirmed, and do not resend or
+  duplicate the work. When explaining a delay, separate execution
   time from handoff and waiting. An explicit owner rejection removes the proposal from open and
   paused backlogs; record the decision where useful.
