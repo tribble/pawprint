@@ -4,6 +4,8 @@ argument-hint: "<LINEAR-ID> [repo]"
 ---
 Start Linear ticket `$1` as a new workstream. You only coordinate: pick repo, branch type and slug, run `ws create`, hand the new agent ONE line. The agent reads the ticket itself — you never summarize, paraphrase or relay the ticket to it.
 
+0. Host. `/start-ticket` is Herdr TUI only. Run `printf 'hc=%s\n' "${HC_TERMINAL_ID:+yes}"`. It prints `hc=` in the Herdr TUI: continue. If it prints `hc=yes` (herdr-core, alone or with Herdr), reply exactly `/start-ticket runs only in the Herdr TUI. This Pi is in a herdr-core terminal; nothing was created.` and stop. Do not read the ticket or run `ws`.
+
 1. Arguments. Ticket id `$1` must match `[A-Z][A-Z0-9]+-\d+`; otherwise reply exactly `Usage: /start-ticket <LINEAR-ID> [repo]` and stop. Repo override (empty = infer in step 2): `$2`. If non-empty it must be a key of `repos` in `~/.pi/agent/configs/ws.json`; otherwise list the keys and stop.
 
 2. Read the ticket, read-only, with a `codemode` script: discover Linear's get-issue tool — `await describeNamespace("mcp__linear")` lists its tools, or `await searchTools("linear get issue")` — then `return await tools.mcp__linear__<get-issue tool>({ id: "$1" })`. If the fetch fails, report the error and stop. Change nothing in Linear. Use the ticket ONLY to decide three things:

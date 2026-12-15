@@ -1,4 +1,4 @@
-// herdr-agent-state.ts: env-gated; when enabled, reports session + state
+// lib/herdr-agent-state.ts (herdr-managed, loaded by herdr-agent-state-gate.ts): env-gated; when enabled, reports session + state
 // machine (working/blocked/idle) to the herdr socket. Tests use a REAL unix
 // socket server in a scratch dir — the extension's net code is the behavior.
 import { test } from "node:test";
@@ -12,7 +12,7 @@ import { makePi, makeCtx, eventually } from "./harness.mjs";
 let seq = 0;
 async function freshExtension() {
   // module reads process.env at load — query-bust the cache per test
-  const mod = await import(`../extensions/herdr-agent-state.ts?case=${seq++}`);
+  const mod = await import(`../extensions/lib/herdr-agent-state.ts?case=${seq++}`);
   return mod.default;
 }
 
@@ -134,6 +134,33 @@ test("enabled but non-tui mode: session_start is ignored", async (t) => {
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(srv.received.length, 0, "headless modes report nothing");
   } finally {
+    delete process.env.HERDR_ENV;
+    delete process.env.HERDR_SOCKET_PATH;
+    delete process.env.HERDR_PANE_ID;
+  }
+});
+
+test("gate: stale Herdr metadata in a herdr-core terminal never reaches the Herdr socket; plain Herdr still loads", async (t) => {
+  const srv = startServer(t);
+  await srv.listen();
+  process.env.HERDR_ENV = "1";
+  process.env.HERDR_SOCKET_PATH = srv.sock;
+  process.env.HERDR_PANE_ID = "pane-9";
+  const { default: gate } = await import("../extensions/herdr-agent-state-gate.ts");
+  try {
+    process.env.HC_TERMINAL_ID = "t1";
+    const mixed = makePi();
+    await gate(mixed);
+    assert.equal(mixed.registered("session_start"), 0, "nothing registered on an ambiguous host");
+    await mixed.emit("session_start", { reason: "launch" }, makeCtx({ sessionFile: "/tmp/m.jsonl", idle: true }));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(srv.received.length, 0);
+    delete process.env.HC_TERMINAL_ID;
+    const herdrOnly = makePi();
+    await gate(herdrOnly);
+    assert.equal(herdrOnly.registered("session_start"), 1, "the Herdr TUI keeps its integration");
+  } finally {
+    delete process.env.HC_TERMINAL_ID;
     delete process.env.HERDR_ENV;
     delete process.env.HERDR_SOCKET_PATH;
     delete process.env.HERDR_PANE_ID;

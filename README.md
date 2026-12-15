@@ -240,6 +240,11 @@ A completed report, idle label or pane-close receipt does not prove detached des
 Preserve original native receipts and process/command exits.
 Preserve ignored evidence before authorized non-force native removal.
 
+A parent in a herdr-core (`hc`) terminal launches child terminals on that core instead.
+One run uses one host; both host environments together are refused.
+See the herdr-core host section of [delegation](agent/configs/delegation.md) for its
+identity check and inspect, continue and finish commands.
+
 ### Main roles and legacy claims
 
 Default sessions and Coordinators use Astra/medium.

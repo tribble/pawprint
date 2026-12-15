@@ -10,6 +10,8 @@ The launching parent owns faithful intake, scope, coordination, independent inte
 
 Use Pi 1.5.0 or later and the immutable standalone pi-intercom pin in `settings.json`. Never load both Intercom extensions. Restart Pi to change SDK versions; `/reload` does not upgrade the host. Verify the actual leaf SDK, not merely CLI version. Use persistent native parent sessions. On launch/runtime failure preserve the exact error and native UUID/file/pane/command identities and stop. Do not implement inline or retry blindly. A model transport failure from network loss or laptop sleep pauses the work instead of ending it; recover later as in the network interruption section below.
 
+A parent in a herdr-core terminal follows the same flow on hc, as in the herdr-core host section of `configs/delegation.md`, and needs no Herdr TUI operation. The human owner supplies the linked task tree and owns its creation and removal; agents create and remove no Git worktree there and have no native workspace ID. The parent records the tree's path, branch and base, uses that section's inspect and finish commands with fresh identity checks, and reports the tree and its claims to the owner for cleanup.
+
 1. Inspect source status and the repository's authorized base/path policy. Refresh relevant Git state and resolve the immutable base immediately before creation. Confirm the branch is unused and the target path absent, including dangling symlinks and registered worktrees. Herdr does not fetch. New pawprint task worktrees group under `/Users/pantera/work/pawprint-worktrees/<branch>`; the main checkout stays `/Users/pantera/work/pawprint`. Pawprint uses:
 
    ```sh

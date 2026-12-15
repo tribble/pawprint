@@ -183,3 +183,16 @@ test("no UI (print-mode child inheriting the herdr env): nothing executed", asyn
   await pi.emit("session_info_changed", {}, ctx);
   assert.deepEqual(pi.execCalls, []);
 });
+
+test("stale Herdr metadata in a herdr-core terminal: the inactive Herdr pane is never renamed", async () => {
+  process.env.HC_TERMINAL_ID = "t1";
+  try {
+    const pi = install({ tab: true });
+    const ctx = makeCtx();
+    await pi.emit("session_start", { reason: "launch" }, ctx);
+    await pi.emit("session_info_changed", {}, ctx);
+    assert.deepEqual(pi.execCalls, []);
+  } finally {
+    delete process.env.HC_TERMINAL_ID;
+  }
+});
