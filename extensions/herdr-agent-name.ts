@@ -25,7 +25,8 @@ export default function herdrAgentName(pi: ExtensionAPI) {
   const paneId = process.env.HERDR_PANE_ID;
   const tabId = process.env.HERDR_TAB_ID;
   const herdr = process.env.HERDR_BIN_PATH || "herdr";
-  if (process.env.HERDR_ENV !== "1" || !paneId) return;
+  // One host per run: a Pi in a herdr-core terminal never renames a Herdr pane, even with stale HERDR_* metadata.
+  if (process.env.HERDR_ENV !== "1" || !paneId || process.env.HC_TERMINAL_ID) return;
 
   let lastAgent: string | undefined; // names last applied; a failed rename stays unset and is retried on the next event
   let lastTab: string | undefined;

@@ -1,7 +1,7 @@
-// herdr-fleet.ts — herdr-native fleet UX.
+// herdr-fleet.ts — native fleet UX on the host that launched this Pi: the Herdr TUI or a herdr-core (hc) terminal.
 //   /fleet                  compact status surface: named agents + live state + owner [mine]/[yours] (zero-token)
-//   /delegate <name> <task> spawn a named pi in a new tab (Delivery Lead: native worktree workspace; otherwise THIS workspace); requires `Owner outcome:`; --external-only for an ordinary-directory writer and its review
-//   /ws [repo|dir] <purpose> new focused workspace: dir from identifier or the model's read of the purpose; name from purpose; repo ids from `configs/ws.json`
+//   /delegate <name> <task> spawn a named pi in a new tab (Delivery Lead: native worktree workspace; otherwise THIS workspace) or, on hc, a child terminal; requires `Owner outcome:`; --external-only for an ordinary-directory writer and its review
+//   /ws [repo|dir] <purpose> new focused workspace (Herdr TUI only): dir from identifier or the model's read of the purpose; name from purpose; repo ids from `configs/ws.json`
 // Delegated pane agents are first-class: they join intercom under their herdr name,
 // and you talk to them by focusing their pane (herdr agent focus <name>).
 import { getAgentDir, hasTrustRequiringProjectResources, ProjectTrustStore, SettingsManager, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -12,9 +12,20 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, real
 import { resolve, join, isAbsolute, basename, dirname, sep } from "node:path";
 import { claimWriter, createWorktree, gitOutput, readWriterClaim, removeWriterClaim, withWriterOperation, worktreeDestination, worktreeIdentity, writerClaimPath, type Worktree, type WriterClaim } from "./lib/worktree.ts";
 
+// One host per run: the one that launched this Pi. Both tuples are ambiguous, and neither host is queried to choose.
+type HostKind = "herdr" | "hc";
+function hostKind(): HostKind {
+  const herdrEnv = process.env.HERDR_ENV === "1";
+  const hcEnv = !!process.env.HC_TERMINAL_ID;
+  if (herdrEnv && hcEnv) throw new Error("Both Herdr (HERDR_ENV=1) and herdr-core (HC_TERMINAL_ID) are set; refusing to choose a host. Start this Pi from one host only, and start the hc core without HERDR_* in its environment");
+  if (hcEnv) return "hc";
+  if (!herdrEnv) throw new Error("not running inside Herdr (HERDR_ENV is not 1) or a herdr-core terminal (HC_TERMINAL_ID is unset)");
+  return "herdr";
+}
+
 // The herdr skill forbids inspect/control from outside Herdr; every command's execs route through herdr().
 function assertHerdr() {
-  if (process.env.HERDR_ENV !== "1") throw new Error("not running inside Herdr (HERDR_ENV is not 1)");
+  if (hostKind() !== "herdr") throw new Error("This Herdr TUI command is unavailable in a herdr-core terminal");
 }
 
 function isHeadlessChild() {
@@ -25,7 +36,7 @@ function isHeadlessChild() {
 }
 
 function assertPaneLaunch() {
-  assertHerdr();
+  hostKind();
   if (isHeadlessChild()) throw new Error("leaf sessions/subagents cannot launch pane agents");
 }
 
@@ -38,6 +49,215 @@ async function herdr(pi: ExtensionAPI, args: string[], signal?: AbortSignal): Pr
   }
   return (JSON.parse(r.stdout) as { result: unknown }).result;
 }
+
+async function hc(pi: ExtensionAPI, args: string[], signal?: AbortSignal): Promise<unknown> {
+  if (hostKind() !== "hc") throw new Error("herdr-core commands are unavailable outside a herdr-core terminal");
+  signal?.throwIfAborted();
+  const r = await pi.exec("hc", args, { signal });
+  if (r.code !== 0) throw new Error(`hc ${args.slice(0, 2).join(" ")} failed: ${(r.stderr || r.stdout).trim()}`);
+  return JSON.parse(r.stdout);
+}
+
+interface HcTerminal {
+  address?: string; name?: string; cwd?: string; state?: string; parent?: string | null; pid?: number;
+  status?: { state?: string } | null; foreground?: { pid?: number; cwd?: string; name?: string; argv?: string[] } | null;
+}
+const hcTerminal = async (pi: ExtensionAPI, address: string, signal?: AbortSignal) => await hc(pi, ["get", address, "--json"], signal) as HcTerminal;
+async function hcCore(pi: ExtensionAPI, signal?: AbortSignal): Promise<string> {
+  const status = await hc(pi, ["server", "status", "--json"], signal) as { core?: { id?: unknown } };
+  const core = status.core?.id;
+  if (typeof core !== "string" || !core) throw new Error("herdr-core identity is unavailable; inspect `hc server status`");
+  return core;
+}
+
+// hc records no Pi session. Pi names its current session in its own process title, which hc reads live from the
+// foreground process: no store to go stale, and a switch or exit replaces or removes it.
+const sessionTitle = (id: string, file?: string) => `pi session=${id}${file ? ` file=${file}` : ""}`;
+function reportSessionTitle(ctx: ExtensionContext) {
+  if (!process.env.HC_TERMINAL_ID || process.env.HERDR_ENV === "1") return;
+  const id = ctx.sessionManager.getSessionId();
+  // libuv truncates titles to the original argv size; keep only a title that reads back exactly.
+  for (const title of [sessionTitle(id, ctx.sessionManager.getSessionFile()), sessionTitle(id), "pi"]) {
+    process.title = title;
+    if (process.title === title) return;
+  }
+}
+function titleSession(argv0: unknown): FleetAgent["agent_session"] {
+  const match = typeof argv0 === "string" ? /^pi session=([0-9a-f-]{36})(?: file=(\/.+))?$/.exec(argv0) : null;
+  if (!match) return undefined;
+  return match[2] && basename(match[2]).endsWith(`_${match[1]}.jsonl`) ? { kind: "path", value: match[2] } : { kind: "id", value: match[1] };
+}
+
+type Host = { kind: "herdr"; self?: string } | { kind: "hc"; self: string; core: string; session: FleetAgent["agent_session"] };
+
+// Herdr keeps its existing pane checks. On hc, this Pi must be its terminal's live foreground process.
+async function resolveHost(pi: ExtensionAPI, ctx: ExtensionContext, signal?: AbortSignal): Promise<Host> {
+  if (hostKind() === "herdr") return { kind: "herdr", self: process.env.HERDR_PANE_ID };
+  const self = process.env.HC_TERMINAL_ID ?? "";
+  const core = await hcCore(pi, signal);
+  const terminal = await hcTerminal(pi, self, signal);
+  if (terminal.state !== "live" || terminal.foreground?.pid !== process.pid) {
+    throw new Error(`herdr-core terminal ${self} is not bound to this Pi process (foreground pid ${terminal.foreground?.pid ?? "unknown"}, this Pi ${process.pid}). Run Pi directly in its own hc terminal`);
+  }
+  const file = nativeOwnerFile(ctx);
+  return { kind: "hc", self, core, session: file ? { kind: "path", value: file } : { kind: "id", value: ctx.sessionManager.getSessionId() } };
+}
+
+// A plain shell is hidden from /fleet only: it may be running a script, so it still occupies its directory.
+const SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "nu"]);
+
+function hcAgent(terminal: HcTerminal, host: Extract<Host, { kind: "hc" }>): FleetAgent {
+  const fg = terminal.foreground;
+  const live = terminal.state === "live" && typeof fg?.pid === "number";
+  const self = terminal.address === host.self;
+  const agent_session = !live ? undefined : self ? (fg.pid === process.pid ? host.session : undefined) : titleSession(fg.argv?.[0]);
+  const shell = !terminal.status && !agent_session && fg?.pid !== undefined && fg.pid === terminal.pid && SHELLS.has(fg.name ?? "");
+  return { name: terminal.name, pane_id: terminal.address, parent: terminal.parent ?? undefined, agent_status: terminal.status?.state ?? undefined,
+    pid: fg?.pid, rootPid: terminal.pid, state: terminal.state, self, agent_session, shell, cwd: terminal.cwd, foreground_cwd: fg?.cwd };
+}
+
+const canonical = (path: string | undefined) => {
+  try { return path ? realpathSync.native(path) : undefined; } catch { return undefined; }
+};
+
+// The launched program itself: this caller's live child on the recorded core, at the recorded cwd, titled with the recorded session.
+function hcChildMismatch(agent: FleetAgent, host: Extract<Host, { kind: "hc" }>, record: LaunchRecord): string | undefined {
+  if (agent.state !== "live" || agent.parent !== host.self) return `terminal ${agent.pane_id} is ${agent.state ?? "unknown"} or not this caller's child`;
+  if (record.hcCore !== host.core) return `terminal ${agent.pane_id} was launched on core ${record.hcCore ?? "unknown"}, not ${host.core}`;
+  if (canonical(agent.cwd) !== record.cwd || canonical(agent.foreground_cwd) !== record.cwd) return `terminal ${agent.pane_id} is not running in ${record.cwd}`;
+  if (agent.agent_session && (agent.pid !== agent.rootPid || (record.childPid !== undefined && agent.pid !== record.childPid))) {
+    return `the titled process in terminal ${agent.pane_id} is not the process this launch started`;
+  }
+  return undefined;
+}
+function verifyHcChild(agent: FleetAgent, host: Extract<Host, { kind: "hc" }>, record: LaunchRecord) {
+  const mismatch = hcChildMismatch(agent, host, record);
+  if (mismatch) throw new Error(mismatch);
+  verifySessionHeader(agent.agent_session, record);
+}
+// One readiness budget covers the child's title, its Intercom join and the final identity check before the task is sent.
+const HC_READY_MS = 60_000;
+const NOT_SENT_LATE = "the 60 s readiness limit passed. No task was sent";
+// What must still hold for the send: the deadline, no cancellation and the Intercom pool the child was launched into.
+interface Ready { deadline: number; signal?: AbortSignal; pool: string | undefined }
+// A read races the deadline and cancellation, so a stalled or late read cannot lead to a send.
+async function bounded<T>(read: Promise<T>, ready: Ready, what: string): Promise<T> {
+  const { deadline, signal } = ready;
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    const value = await Promise.race([read, new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what}: ${NOT_SENT_LATE}`)), Math.max(0, deadline - Date.now()));
+      onAbort = () => reject(new Error(`${what}: cancelled. No task was sent`));
+      if (signal?.aborted) onAbort();
+      signal?.addEventListener("abort", onAbort, { once: true });
+    })]);
+    readyOrThrow(ready, what);
+    return value;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+  }
+}
+function readyOrThrow(ready: Ready, what: string) {
+  if (ready.signal?.aborted) throw new Error(`${what}: cancelled. No task was sent`);
+  if (Date.now() > ready.deadline) throw new Error(`${what}: ${NOT_SENT_LATE}`);
+  samePool(ready.pool);
+}
+const pause = (ready: Ready, what: string) =>
+  bounded(new Promise((resolve) => setTimeout(resolve, Math.min(250, Math.max(0, ready.deadline - Date.now())))), ready, what);
+
+// Fresh reads: the active core, then the terminal.
+async function verifyHcChildNow(pi: ExtensionAPI, host: Extract<Host, { kind: "hc" }>, address: string, record: LaunchRecord, ready: Ready) {
+  const what = `Identity check of terminal ${address}`;
+  if (await bounded(hcCore(pi, ready.signal), ready, what) !== host.core) throw new Error(`herdr-core identity changed from ${host.core}; inspect \`hc server status\`. No task was sent`);
+  const agent = hcAgent(await bounded(hcTerminal(pi, address, ready.signal), ready, what), host);
+  verifyHcChild(agent, host, record);
+  return agent;
+}
+
+// hc cannot wait for a process title: poll its live read within the readiness budget.
+async function hcReady(pi: ExtensionAPI, host: Extract<Host, { kind: "hc" }>, address: string, record: LaunchRecord, ready: Ready): Promise<number | undefined> {
+  const what = `Waiting for Pi in terminal ${address} to report session ${record.childSessionId}`;
+  for (;;) {
+    const agent = hcAgent(await bounded(hcTerminal(pi, address, ready.signal), ready, what), host);
+    if (agent.agent_session || agent.state !== "live") {
+      verifyHcChild(agent, host, record);
+      return agent.pid;
+    }
+    if (agent.agent_status === "blocked") throw new Error(`Pi in terminal ${address} is blocked before reporting its session (trust or another dialog). No task was sent`);
+    await pause(ready, what);
+  }
+}
+
+// hc has no session-addressed input, so hc tasks travel through standalone Intercom: wait for the child's UUID in its
+// roster, then send once through its supported extension outbox with Intercom's normal delivery semantics.
+interface IntercomChannel { snapshot(): { connected: boolean }; listSessions(): Promise<{ id: string }[]> }
+interface OutboxResult { requestId?: string; status?: string; code?: string; detail?: string; messageId?: string }
+const intercoms = new WeakMap<ExtensionAPI, { channel?: IntercomChannel; results: Map<string, (result: OutboxResult) => void> }>();
+const OUTBOX_RESULT_MS = 60_000;
+// Outbox codes settled before any message leaves this Pi.
+const NOT_SENT = new Set(["invalid_request", "duplicate_request", "target_not_found", "target_ambiguous", "self_target", "user_cancelled", "confirmation_unavailable"]);
+
+function intercomChannel(pi: ExtensionAPI) {
+  const intercom = intercoms.get(pi);
+  const channel = intercom?.channel;
+  if (!intercom || !channel) throw new Error("Intercom is not loaded in this Pi; on herdr-core the task travels only through standalone pi-intercom. No task was sent");
+  if (!channel.snapshot().connected) throw new Error("Intercom is not connected to its broker; inspect `intercom status`. No task was sent");
+  return { intercom, channel };
+}
+
+async function intercomJoined(pi: ExtensionAPI, to: string, ready: Ready) {
+  const { channel } = intercomChannel(pi);
+  const what = `Waiting for session ${to} to join Intercom`;
+  while (!(await bounded(channel.listSessions(), ready, what)).some((session) => session.id === to)) await pause(ready, what);
+}
+
+// Sends once. Call it with no await between the final identity check and this call.
+async function intercomSend(pi: ExtensionAPI, to: string, message: string, ready: Ready): Promise<string | undefined> {
+  const { intercom } = intercomChannel(pi);
+  const { signal } = ready;
+  readyOrThrow(ready, `Task for session ${to}`);
+  const requestId = randomUUID();
+  const unknown = `The task may have reached session ${to}; inspect it before any resend`;
+  let onAbort: (() => void) | undefined;
+  const result = await new Promise<OutboxResult | string>((resolve) => {
+    const timer = setTimeout(() => resolve(`Intercom returned no outbox result within 60 s. ${unknown}`), OUTBOX_RESULT_MS);
+    onAbort = () => { clearTimeout(timer); resolve(`Cancelled after the task was handed to the Intercom outbox (request ${requestId}). ${unknown}`); };
+    intercom.results.set(requestId, (value) => { clearTimeout(timer); resolve(value); });
+    pi.events.emit("intercom:outbox-request", { version: 1, requestId, extensionId: "pawprint-fleet", extensionName: "pawprint herdr-fleet", to, message });
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+  }).finally(() => {
+    intercom.results.delete(requestId);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
+  });
+  if (typeof result === "string") throw new Error(result);
+  if (result.status === "sent") return result.messageId;
+  const reported = `${result.status ?? "unknown"} ${result.code ?? "unknown"}: ${result.detail ?? "no detail"}`;
+  if (NOT_SENT.has(result.code ?? "")) throw new Error(`Intercom did not send the task: ${reported}`);
+  throw new Error(`Intercom reported ${reported}. The task may have reached session ${to}; inspect it before any resend`);
+}
+
+// An absolute program is never a template name. Children never inherit the other host's metadata or another
+// Intercom pool from the core; the caller's current pool is set explicitly below.
+const HC_ENV = ["/usr/bin/env", ...["HERDR_ENV", "HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "HERDR_SOCKET_PATH", "HERDR_BIN_PATH", "PI_INTERCOM_SCOPE_ID"].flatMap((name) => ["-u", name])];
+// The caller's current Intercom pool, as pi-intercom reads it (trimmed; empty is the default pool). /intercom-pool updates it live.
+const currentPool = () => process.env.PI_INTERCOM_SCOPE_ID?.trim() || undefined;
+function launchPool(): string | undefined {
+  const pool = currentPool();
+  if (pool && hasControls(pool)) throw new Error("This Pi's Intercom pool name has control characters and cannot be passed to a herdr-core child. Switch pools with /intercom-pool first. No Git, terminal or claim was created");
+  return pool;
+}
+// A child runs in the pool captured at launch; after a switch its parent could no longer reach it.
+function samePool(pool: string | undefined) {
+  const now = currentPool();
+  if (now !== pool) throw new Error(`This Pi switched Intercom pool from ${pool ?? "default"} to ${now ?? "default"} during the launch. A child launched here belongs to pool ${pool ?? "default"}. No task was sent`);
+}
+
+const inspectCommands = (kind: HostKind, id: string) => kind === "hc"
+  ? `\`hc get ${id}\` and \`hc read ${id} --lines 120\``
+  : `\`herdr agent get ${id}\` and \`herdr agent read ${id} --source recent-unwrapped --lines 120\``;
 
 function findPaneId(x: unknown): string | null {
   if (!x || typeof x !== "object") return null;
@@ -159,18 +379,30 @@ interface FleetAgent {
   workspace_id?: string;
   foreground_cwd?: string;
   agent_session?: { kind: string; value: string };
+  self?: boolean;
+  // hc only: a plain shell, hidden from /fleet but still an occupant.
+  shell?: boolean;
+  // hc only: caller terminal, foreground and root program pids, and lifecycle state.
+  parent?: string;
+  pid?: number;
+  rootPid?: number;
+  state?: string;
 }
 
-async function agentList(pi: ExtensionAPI, signal?: AbortSignal): Promise<FleetAgent[]> {
+async function agentList(pi: ExtensionAPI, host: Host, signal?: AbortSignal): Promise<FleetAgent[]> {
+  if (host.kind === "hc") {
+    const list = await hc(pi, ["ls", "--json"], signal) as { terminals?: { address?: unknown }[] };
+    if (!Array.isArray(list.terminals)) throw new Error("herdr-core terminal list is unavailable; state is unknown");
+    return Promise.all(list.terminals.map(async (t) => hcAgent(await hcTerminal(pi, String(t.address), signal), host)));
+  }
   const result = await herdr(pi, ["agent", "list"], signal) as { agents?: FleetAgent[] };
   if (!Array.isArray(result.agents)) throw new Error("Native agent list is unavailable; state is unknown");
-  return result.agents;
+  return result.agents.map((agent) => ({ ...agent, self: agent.pane_id !== undefined && agent.pane_id === host.self }));
 }
 
 // Workspace membership selects launch topology, never ownership.
 function myWorkspace(agents: FleetAgent[]): string | undefined {
-  const pane = process.env.HERDR_PANE_ID;
-  return pane ? agents.find((a) => a.pane_id === pane)?.workspace_id : undefined;
+  return agents.find((a) => a.self)?.workspace_id;
 }
 
 // herdr agent names are unique per server and double as intercom addresses: suffix on collision,
@@ -208,7 +440,7 @@ async function agentOp(pi: ExtensionAPI, args: string[], name: string, paneId: s
   } catch (e) {
     throw new Error(
       `${e instanceof Error ? e.message : String(e)} — ${name} (pane ${paneId}) may be live: ` +
-        `inspect with \`herdr agent get ${paneId}\` and \`herdr agent read ${paneId} --source recent-unwrapped --lines 120\`; ` +
+        `inspect with ${inspectCommands("herdr", paneId)}; ` +
         "a timeout or stall is not proof of non-delivery — do not resubmit blindly"
     );
   }
@@ -220,8 +452,8 @@ async function agentOp(pi: ExtensionAPI, args: string[], name: string, paneId: s
 const OWNER_OUTCOME = /^Owner outcome:/m;
 
 // Appended to every delegated task: the child's contract with its spawner (addressed by intercom ID).
-const CONTRACT = (me: string, name: string, role: Role) =>
-  `You were spawned by intercom session \`${me}\`. The \`Owner outcome:\` block above is the user's verbatim ask and the only authority on intent; everything else in this brief is your spawner's derived design and may be wrong — if the two conflict, follow the owner outcome and tell \`${me}\`. Copy the \`Owner outcome:\` block unchanged into every subagent brief you write (reviewer included). When done, report ONCE to intercom session \`${me}\` (that is your spawner's ID; use it verbatim) as one line: ✅ ${name} — <outcome>. ${role === "delivery-lead" || isLeafRole(role) ? "Return owned native session/pane/command identities, exit evidence and unresolved decisions. Remain idle and available in this session for follow-up and corrections; the launching parent owns native closure and cleanup. Never treat a completed result as proof that command descendants exited." : 'Then close your own tab: `herdr tab close "$HERDR_TAB_ID"`.'}`;
+const CONTRACT = (me: string, name: string, role: Role, kind: HostKind) =>
+  `You were spawned by intercom session \`${me}\`. The \`Owner outcome:\` block above is the user's verbatim ask and the only authority on intent; everything else in this brief is your spawner's derived design and may be wrong — if the two conflict, follow the owner outcome and tell \`${me}\`. Copy the \`Owner outcome:\` block unchanged into every subagent brief you write (reviewer included). When done, report ONCE to intercom session \`${me}\` (that is your spawner's ID; use it verbatim) as one line: ✅ ${name} — <outcome>. ${role === "delivery-lead" || isLeafRole(role) || kind === "hc" ? "Return owned native session/pane/command identities, exit evidence and unresolved decisions. Remain idle and available in this session for follow-up and corrections; the launching parent owns native closure and cleanup. Never treat a completed result as proof that command descendants exited." : 'Then close your own tab: `herdr tab close "$HERDR_TAB_ID"`.'}`;
 
 const MAIN_ROLES = ["coordinator", "coder", "delivery-lead"] as const;
 const LEAF_ROLES = ["worker", "fixer", "reviewer", "reviewer-security", "writer", "scout", "context-builder", "oracle", "debugger"] as const;
@@ -262,7 +494,14 @@ interface LaunchRecord {
   paneId?: string;
   externalOnly?: boolean;
   error?: string;
+  // Absent on Herdr TUI records. On hc, paneId is a terminal address on core hcCore, run by childPid.
+  host?: "hc";
+  hcCore?: string;
+  childPid?: number;
 }
+
+// Another host's or core's handles cannot be observed from here, so they count as live.
+const foreign = (r: LaunchRecord, host: Host) => (r.host ?? "herdr") !== host.kind || (host.kind === "hc" && r.hcCore !== host.core);
 
 function nativeOwnerFile(ctx: ExtensionContext): string | undefined {
   const path = ctx.sessionManager.getSessionFile();
@@ -308,11 +547,11 @@ const retainedAuthorNote = (author?: string) => author ? ` Retained author here:
 // An ordinary directory has no key: every launch counts by cwd there, so a vanished tree's author still blocks.
 // A closed predecessor's detached commands are not visible here; the operator settles them manually.
 // Only a verified retained author may stay beside a review launch.
-function assertNoOtherWriter(ctx: ExtensionContext, live: FleetAgent[], tree: { root: string; key?: string }, launchId: string, retained?: string) {
+function assertNoOtherWriter(ctx: ExtensionContext, host: Host, live: FleetAgent[], tree: { root: string; key?: string }, launchId: string, retained?: string) {
   const inTree = (r: LaunchRecord) => r.worktreeKey !== undefined && tree.key !== undefined ? r.worktreeKey === tree.key
     : typeof r.cwd === "string" && (r.cwd === tree.root || r.cwd.startsWith(tree.root + sep));
   const blocking = ownLaunches(ctx).find((r) => inTree(r) && r.launchId !== launchId && r.launchId !== retained && !["failed-before-pane", "released"].includes(r.phase) &&
-    (r.phase !== "prompted" || !r.paneId || live.some((a) => a.pane_id === r.paneId || sessionMatches(a.agent_session, r.childSessionId))));
+    (r.phase !== "prompted" || !r.paneId || foreign(r, host) || live.some((a) => a.pane_id === r.paneId || sessionMatches(a.agent_session, r.childSessionId))));
   if (blocking) throw new Error(`Another agent may still write to this task tree: ${describeLaunch(ctx, blocking)} is live or uncertain. Inspect and settle it before launching another agent there`);
 }
 
@@ -338,13 +577,13 @@ function verifySessionHeader(ref: FleetAgent["agent_session"], record: Pick<Laun
 
 // Review may run beside this caller's one live author in scope when that author was prompted, is
 // bound to its recorded pane, session and saved header, and its native turn is settled. Anything else stays an occupant.
-function retainedAuthor(ctx: ExtensionContext, live: FleetAgent[], inScope: (r: LaunchRecord) => boolean): LaunchRecord | undefined {
-  const bound = (r: LaunchRecord) => live.filter((a) => a.pane_id === r.paneId || sessionMatches(a.agent_session, r.childSessionId));
+function retainedAuthor(ctx: ExtensionContext, host: Host, live: FleetAgent[], inScope: (r: LaunchRecord) => boolean): LaunchRecord | undefined {
+  const bound = (r: LaunchRecord) => foreign(r, host) ? [] : live.filter((a) => a.pane_id === r.paneId || sessionMatches(a.agent_session, r.childSessionId));
   const authors = ownLaunches(ctx).filter((r) => AUTHOR_ROLES.includes(r.role) && inScope(r) && bound(r).length);
   if (authors.length !== 1) return undefined;
   const [author] = authors;
   const [agent, ...extra] = bound(author);
-  if (author.phase !== "prompted" || extra.length || agent.pane_id !== author.paneId ||
+  if (author.phase !== "prompted" || extra.length || agent.pane_id !== author.paneId || (host.kind === "hc" && (author.childPid === undefined || hcChildMismatch(agent, host, author) !== undefined)) ||
     !sessionMatches(agent.agent_session, author.childSessionId) || !SETTLED_STATUSES.includes(agent.agent_status ?? "")) return undefined;
   // A prompted author has written its session header; without it the identity is unknown.
   if (agent.agent_session?.kind !== "path" || !existsSync(agent.agent_session.value)) {
@@ -365,7 +604,7 @@ async function assertOutsideGit(pi: ExtensionAPI, cwd: string, signal?: AbortSig
 
 // Agents whose canonical cwd is inside an ordinary task directory. Vanished paths are not occupancy.
 function directoryOccupants(agents: FleetAgent[], dir: string) {
-  return agents.filter((agent) => agent.pane_id !== process.env.HERDR_PANE_ID && [agent.cwd, agent.foreground_cwd].some((cwd) => {
+  return agents.filter((agent) => !agent.self && [agent.cwd, agent.foreground_cwd].some((cwd) => {
     if (!cwd) return false;
     let path: string;
     try { path = realpathSync.native(cwd); } catch { return false; }
@@ -396,7 +635,7 @@ async function assertNoUncertainLeaf(pi: ExtensionAPI, ctx: ExtensionContext, re
 async function sameTreeOccupants(pi: ExtensionAPI, agents: FleetAgent[], worktree: Worktree, signal?: AbortSignal) {
   const occupants: FleetAgent[] = [];
   for (const agent of agents) {
-    if (agent.pane_id === process.env.HERDR_PANE_ID) continue;
+    if (agent.self) continue;
     for (const cwd of new Set([agent.cwd, agent.foreground_cwd])) {
       if (!cwd) continue;
       let key: string;
@@ -447,7 +686,7 @@ function roleProfile(role: Role, reviewFamily?: string): RoleProfile {
 // A code leaf belongs to the current native main in its task tree. Live overlap and the caller's own
 // uncertain launches are checked separately; launch history never blocks a human-requested replacement.
 function verifyDeliveryOwner(ctx: ExtensionContext, agents: FleetAgent[]) {
-  const self = agents.filter((agent) => agent.pane_id === process.env.HERDR_PANE_ID);
+  const self = agents.filter((agent) => agent.self);
   if (self.length !== 1) throw new Error("Native delivery owner identity is missing or ambiguous");
   if (self[0].agent_session?.kind === "path" && realpathSync.native(self[0].agent_session.value) !== nativeOwnerFile(ctx)) {
     throw new Error("Native delivery owner session-file identity does not match this caller");
@@ -456,12 +695,12 @@ function verifyDeliveryOwner(ctx: ExtensionContext, agents: FleetAgent[]) {
 }
 
 // Structural ownership only. The parent must verify command/descendant exits before handoff.
-function isolatedReviewOwner(ctx: ExtensionContext, tree: Worktree, agents: FleetAgent[], retained?: LaunchRecord): boolean {
+function isolatedReviewOwner(ctx: ExtensionContext, host: Host, tree: Worktree, agents: FleetAgent[], retained?: LaunchRecord): boolean {
   const launches = ownLaunches(ctx);
   const originals = launches.filter(r => ["fixer", "writer"].includes(r.role) && r.phase === "prompted" &&
     r.worktreeKey === tree.key && realpathSync.native(r.cwd) === tree.root);
   if (!originals.length) return false;
-  const self = agents.filter(a => a.pane_id === process.env.HERDR_PANE_ID);
+  const self = agents.filter(a => a.self);
   if (self.length !== 1 || self[0].agent_session?.kind !== "path" ||
     realpathSync.native(self[0].agent_session.value) !== nativeOwnerFile(ctx)) {
     throw new Error("Isolated review owner native session-file identity is missing or mismatched");
@@ -469,7 +708,7 @@ function isolatedReviewOwner(ctx: ExtensionContext, tree: Worktree, agents: Flee
   verifySessionHeader(self[0].agent_session, { ...originals[0], childSessionId: ctx.sessionManager.getSessionId(), cwd: realpathSync.native(ctx.cwd) });
   for (const original of originals) {
     if (original.launchId === retained?.launchId) continue;
-    if (!original.paneId || !original.childSessionId ||
+    if (!original.paneId || !original.childSessionId || foreign(original, host) ||
       agents.some(a => a.pane_id === original.paneId || sessionMatches(a.agent_session, original.childSessionId))) {
       throw new Error("Original fixer/writer predecessor is still live but not a settled retained author, or its native identity is unknown");
     }
@@ -581,7 +820,9 @@ async function launch(pi: ExtensionAPI, ctx: ExtensionContext, request: LaunchRe
   if (!isRole(role)) throw new Error(`role must be ${ROLES.join(", ")}`);
   const leaf = isLeafRole(role);
   if (leaf && request.cwd === undefined) throw new Error("Leaf launch requires its assigned explicit cwd");
-  if (role === "delivery-lead" && request.cwd === undefined) throw new Error("delivery-lead requires the cwd returned by native herdr worktree create");
+  if (role === "delivery-lead" && request.cwd === undefined) throw new Error(process.env.HC_TERMINAL_ID ? "delivery-lead requires the linked task worktree cwd its owner supplied" : "delivery-lead requires the cwd returned by native herdr worktree create");
+  // herdr-core grants no Git worktree authority: an hc Coder works only in a linked tree its owner supplied.
+  if (role === "coder" && request.cwd === undefined && hostKind() === "hc") throw new Error("On herdr-core a Coder needs an explicit cwd: a linked task worktree its owner already created. The launcher creates no Git worktree there. No Git, terminal or claim was created.");
   if (mode !== "delegated") throw new Error("/delegate and launch_agent are delegated-only; use human /ws for an interactive Coordinator");
   if (request.noProjectResources !== undefined && typeof request.noProjectResources !== "boolean") throw new Error("noProjectResources must be an explicit boolean opt-out");
   if (request.externalOnly !== undefined && (typeof request.externalOnly !== "boolean" || (request.externalOnly && role !== "writer" && !isReviewRole(role)))) {
@@ -597,12 +838,15 @@ async function launch(pi: ExtensionAPI, ctx: ExtensionContext, request: LaunchRe
   if (role === "coordinator") projectTrustOptOut(sourceCwd, request.noProjectResources);
   const parent = ctx.sessionManager.getSessionId();
   if (process.env.PI_INTERCOM_SESSION_ID !== undefined && process.env.PI_INTERCOM_SESSION_ID !== parent) throw new Error("Intercom identity does not match the current native session; inspect standalone intercom status before launching");
-  const agents = await agentList(pi, signal);
-  const parentWorkspace = myWorkspace(agents);
-  if (!parentWorkspace) throw new Error("/delegate needs to run inside a herdr pane");
-  let ws = parentWorkspace;
+  const host = await resolveHost(pi, ctx, signal);
+  const pool = host.kind === "hc" ? launchPool() : undefined;
+  const agents = await agentList(pi, host, signal);
+  // Herdr places children in a workspace; an hc child terminal belongs to its caller's terminal.
+  let ws = host.kind === "herdr" ? myWorkspace(agents) : undefined;
+  if (host.kind === "herdr" && !ws) throw new Error("/delegate needs to run inside a herdr pane");
   const name = finalName(wanted, agents, role);
-  let record: LaunchRecord = { ownerSessionId: ctx.sessionManager.getSessionId(), ownerSessionFile, childSessionId: randomUUID(), launchId: randomUUID(), name, role, phase: "intent", sourceCwd, cwd: sourceCwd };
+  let record: LaunchRecord = { ownerSessionId: ctx.sessionManager.getSessionId(), ownerSessionFile, childSessionId: randomUUID(), launchId: randomUUID(), name, role, phase: "intent", sourceCwd, cwd: sourceCwd,
+    ...(host.kind === "hc" ? { host: "hc" as const, hcCore: host.core } : {}) };
   const save = (phase: string, update: Partial<LaunchRecord> = {}) => {
     record = { ...record, ...update, phase };
     pi.appendEntry("fleet-launch", record);
@@ -617,34 +861,59 @@ async function launch(pi: ExtensionAPI, ctx: ExtensionContext, request: LaunchRe
     }
     if (claimAttempted && !record.claimHash && record.worktreeKey) return `Writer claim creation/write/readback was attempted at ${join(record.worktreeKey, "pawprint-writer.json")}; state is uncertain. Keep any file there and inspect it. No pane was attempted or task delivered. Do not delete, release or retry automatically.`;
     if (!tabAttempted && !record.base) return `No Git worktree, pane or writer claim was created by this attempt. Correct the refusal before relaunching.`;
-    return `launch ${record.launchId}, cwd ${record.cwd}, branch ${record.branch ?? "unchanged"}, base ${record.baseCommit ?? "unchanged"}, Git dir ${record.worktreeKey ?? "not yet known"}${record.paneId ? `, pane ${record.paneId}` : ""}. Inspect \`git -C '${sourceCwd.replace(/'/g, "'\\''")}' worktree list --porcelain\`, destination contents and branch refs${record.paneId ? `; \`herdr agent get ${record.paneId}\` and \`herdr agent read ${record.paneId} --source recent-unwrapped --lines 120\`` : tabAttempted ? `; inspect tabs in ${ws}` : ""}. Keep partial state; do not retry or remove it automatically.`;
+    return `launch ${record.launchId}, cwd ${record.cwd}, branch ${record.branch ?? "unchanged"}, base ${record.baseCommit ?? "unchanged"}, Git dir ${record.worktreeKey ?? "not yet known"}${record.paneId ? `, ${host.kind === "hc" ? `terminal ${record.paneId} on core ${record.hcCore}` : `pane ${record.paneId}`}` : ""}. Inspect \`git -C '${sourceCwd.replace(/'/g, "'\\''")}' worktree list --porcelain\`, destination contents and branch refs${record.paneId ? `; ${inspectCommands(host.kind, record.paneId)}` : tabAttempted ? host.kind === "hc" ? `; inspect \`hc ls\` for ${name}` : `; inspect tabs in ${ws}` : ""}. Keep partial state; do not retry or remove it automatically.`;
   };
   const runPane = async () => {
     const cwd = record.cwd;
     const optOut = projectTrustOptOut(cwd, request.noProjectResources);
-    save("tab-requested");
+    if (host.kind === "hc") samePool(pool);
+    save(host.kind === "hc" ? "spawn-requested" : "tab-requested");
     tabAttempted = true;
-    const tabArgs = ["tab", "create", "--workspace", ws, "--cwd", cwd, "--label", name, "--no-focus", "--env", `PI_CODING_AGENT_DIR=${getAgentDir()}`, "--env", `PI_SPAWNED_BY=${parent}`,
-      ...(leaf ? ["--env", "PAWPRINT_FLEET_LEAF=1"] : [])];
-    const tab = await herdr(pi, tabArgs, signal);
-    const paneId = findPaneId(tab);
-    if (!paneId) throw new Error(`tab created but no pane_id in response; inspect tabs in ${ws} before retrying`);
-    save("tab", { paneId });
-    await agentOp(pi, ["agent", "start", name, "--kind", "pi", "--pane", paneId, "--timeout", "60000", "--", "--session-id", record.childSessionId,
-      ...profileArgs(name, profile, mode, parent), ...(optOut ? ["--no-approve"] : [])], name, paneId, signal);
+    const env = [`PI_CODING_AGENT_DIR=${getAgentDir()}`, `PI_SPAWNED_BY=${parent}`, ...(leaf ? ["PAWPRINT_FLEET_LEAF=1"] : [])];
+    const piArgs = ["--session-id", record.childSessionId, ...profileArgs(name, profile, mode, parent), ...(optOut ? ["--no-approve"] : [])];
+    let paneId: string;
+    if (host.kind === "hc") {
+      // The task stays out of argv: it is sent once after Pi reports its session.
+      const run = await hc(pi, ["run", "--bg", "--json", "--name", name, "--cwd", cwd, "--no-notify", "--outlive-parent", "--", ...HC_ENV, ...env, ...(pool ? [`PI_INTERCOM_SCOPE_ID=${pool}`] : []), "pi", ...piArgs], signal) as { address?: unknown };
+      if (typeof run.address !== "string" || !run.address) throw new Error(`hc run returned no terminal address; inspect \`hc ls\` for ${name} before retrying`);
+      paneId = run.address;
+      save("spawned", { paneId });
+    } else {
+      const tab = await herdr(pi, ["tab", "create", "--workspace", ws ?? "", "--cwd", cwd, "--label", name, "--no-focus", ...env.flatMap((value) => ["--env", value])], signal);
+      const tabPane = findPaneId(tab);
+      if (!tabPane) throw new Error(`tab created but no pane_id in response; inspect tabs in ${ws} before retrying`);
+      paneId = tabPane;
+      save("tab", { paneId });
+      await agentOp(pi, ["agent", "start", name, "--kind", "pi", "--pane", paneId, "--timeout", "60000", "--", ...piArgs], name, paneId, signal);
+    }
     try {
       if (projectTrustOptOut(cwd, request.noProjectResources) !== optOut) throw new Error("Native project-trust decision changed during launch");
     } catch (error) {
-      throw new Error(`${error instanceof Error ? error.message : String(error)} Keep pane ${paneId}. A human must inspect with \`herdr agent get ${paneId}\` and focus with \`herdr agent focus ${paneId}\`, resolve any native trust prompt, confirm Pi is running and its editor is ready, then paste the original task into the Pi editor, never into a shell. Agents must report this and never answer trust prompts. No task was delivered. Do not retry the launcher.`);
+      const reason = error instanceof Error ? error.message : String(error);
+      if (host.kind === "hc") {
+        throw new Error(`${reason.replace(/\.$/, "")}. No task was sent. Keep terminal ${paneId} and any claim for the human; inspect with ${inspectCommands("hc", paneId)}. Do not answer its trust prompt or type a task into it. Settle that Pi and its commands before any replacement launch.`);
+      }
+      throw new Error(`${reason} Keep pane ${paneId}. A human must inspect with \`herdr agent get ${paneId}\` and focus with \`herdr agent focus ${paneId}\`, resolve any native trust prompt, confirm Pi is running and its editor is ready, then paste the original task into the Pi editor, never into a shell. Agents must report this and never answer trust prompts. No task was delivered. Do not retry the launcher.`);
     }
-    const native = await herdr(pi, ["agent", "get", paneId], signal) as { agent?: FleetAgent };
-    verifySessionHeader(native.agent?.agent_session, record);
-    save("started");
-    await agentOp(pi, ["agent", "prompt", paneId, `${task}\n\n${profile.contract ? `${role}: ${profile.contract}\n\n` : ""}${record.externalOnly ? `${role === "writer" ? EXTERNAL_ONLY : EXTERNAL_REVIEW}\n\n` : ""}${CONTRACT(parent, name, role)}`], name, paneId, signal);
-    const afterPrompt = await herdr(pi, ["agent", "get", paneId], signal) as { agent?: FleetAgent };
-    verifySessionHeader(afterPrompt.agent?.agent_session, record);
+    const brief = `${task}\n\n${profile.contract ? `${role}: ${profile.contract}\n\n` : ""}${record.externalOnly ? `${role === "writer" ? EXTERNAL_ONLY : EXTERNAL_REVIEW}\n\n` : ""}${CONTRACT(parent, name, role, host.kind)}`;
+    let messageId: string | undefined;
+    if (host.kind === "hc") {
+      const ready: Ready = { deadline: Date.now() + HC_READY_MS, signal, pool };
+      save("started", { childPid: await hcReady(pi, host, paneId, record, ready) });
+      await intercomJoined(pi, record.childSessionId, ready);
+      await verifyHcChildNow(pi, host, paneId, record, ready);
+      messageId = await intercomSend(pi, record.childSessionId, brief, ready);
+    } else {
+      const native = await herdr(pi, ["agent", "get", paneId], signal) as { agent?: FleetAgent };
+      verifySessionHeader(native.agent?.agent_session, record);
+      save("started");
+      await agentOp(pi, ["agent", "prompt", paneId, brief], name, paneId, signal);
+      const afterPrompt = await herdr(pi, ["agent", "get", paneId], signal) as { agent?: FleetAgent };
+      verifySessionHeader(afterPrompt.agent?.agent_session, record);
+    }
     save("prompted");
     return { name, paneId, role, mode, cwd, sourceCwd, parent, model: profile.model, thinking: profile.thinking, previousOwner, externalOnly: record.externalOnly,
+      host: host.kind, hcCore: record.hcCore, childPid: record.childPid, messageId,
       retainedAuthor: retained?.childSessionId, retainedAuthorNote: retained ? describeLaunch(ctx, retained) : undefined,
       ownerSessionId: record.ownerSessionId, ownerSessionFile: record.ownerSessionFile, childSessionId: record.childSessionId, launchId: record.launchId, branch: record.branch, base: record.base, baseCommit: record.baseCommit,
       worktreeKey: record.worktreeKey, claimPath: record.claimHash && record.worktreeKey ? join(record.worktreeKey, "pawprint-writer.json") : undefined };
@@ -656,7 +925,7 @@ async function launch(pi: ExtensionAPI, ctx: ExtensionContext, request: LaunchRe
       await assertOutsideGit(pi, sourceCwd, signal);
       save("intent", { externalOnly: true });
       await assertNoUncertainLeaf(pi, ctx, record, undefined, signal);
-      const live = await agentList(pi, signal);
+      const live = await agentList(pi, host, signal);
       if (isReviewRole(role)) {
         // Review only this caller's own external-only writer here, beside it when settled or after its closure.
         const ownWriter = (r: LaunchRecord) => r.role === "writer" && r.externalOnly === true && r.cwd === sourceCwd;
@@ -664,11 +933,11 @@ async function launch(pi: ExtensionAPI, ctx: ExtensionContext, request: LaunchRe
           throw new Error("External review needs this caller's own prompted external-only writer in the same directory");
         }
         verifyDeliveryOwner(ctx, live);
-        retained = retainedAuthor(ctx, live, ownWriter);
+        retained = retainedAuthor(ctx, host, live, ownWriter);
       }
       const occupants = directoryOccupants(live, sourceCwd).filter((a) => !retained || a.pane_id !== retained.paneId);
       if (occupants.length) throw new Error(`Task directory occupied by ${occupants.map((a) => a.name ?? a.pane_id ?? "unknown").join(", ")}; only review may run beside the owner's settled retained author. Settle other actors and commands first`);
-      assertNoOtherWriter(ctx, live, { root: sourceCwd }, record.launchId, retained?.launchId);
+      assertNoOtherWriter(ctx, host, live, { root: sourceCwd }, record.launchId, retained?.launchId);
       return await runPane();
     }
     if (leaf && !isCodeLeaf(role) && role !== "writer" && role !== "fixer") {
@@ -693,33 +962,33 @@ async function launch(pi: ExtensionAPI, ctx: ExtensionContext, request: LaunchRe
       const existing = readWriterClaim(tree);
       if (existing) throw new Error(`Worktree already claimed by session ${existing.claim.ownerSessionId}, launch ${existing.claim.launchId}. Keep and inspect ${writerClaimPath(tree)}.`);
       if (leaf) {
-        const live = await agentList(pi, signal);
-        retained = isReviewRole(role) ? retainedAuthor(ctx, live, (r) => r.worktreeKey === tree.key) : undefined;
-        if (isCodeLeaf(role) && !(role !== "worker" && isolatedReviewOwner(ctx, current, live, retained))) {
+        const live = await agentList(pi, host, signal);
+        retained = isReviewRole(role) ? retainedAuthor(ctx, host, live, (r) => r.worktreeKey === tree.key) : undefined;
+        if (isCodeLeaf(role) && !(role !== "worker" && isolatedReviewOwner(ctx, host, current, live, retained))) {
           const ownerTree = await worktreeIdentity(pi, executionCwd(pi, ctx), signal);
           // Git-dir key only: resolving HEAD in an unrelated session repo can lazy-fetch before refusal.
           const sessionKey = realpathSync.native(await gitOutput(pi, ctx.cwd, ["rev-parse", "--absolute-git-dir"], signal));
           if (ownerTree.key !== tree.key || sessionKey !== tree.key) throw new Error("Code leaves must use the same admitted task tree as their owner");
           verifyDeliveryOwner(ctx, live);
-          ws = await managedWorkspace(pi, current, signal);
+          if (host.kind === "herdr") ws = await managedWorkspace(pi, current, signal);
         }
         await assertNoUncertainLeaf(pi, ctx, record, tree.key, signal);
         const occupants = (await sameTreeOccupants(pi, live, tree, signal)).filter((a) => !retained || a.pane_id !== retained.paneId);
         if (occupants.length) throw new Error(`Task tree occupied by ${occupants.map((a) => a.name ?? a.pane_id ?? "unknown").join(", ")}; only review may run beside the owner's settled retained author. Settle other actors and commands first`);
-        assertNoOtherWriter(ctx, live, tree, record.launchId, retained?.launchId);
+        assertNoOtherWriter(ctx, host, live, tree, record.launchId, retained?.launchId);
         return runPane();
       }
       if (request.cwd !== undefined) {
-        const live = await agentList(pi, signal);
+        const live = await agentList(pi, host, signal);
         const occupants = await sameTreeOccupants(pi, live, tree, signal);
-        if (occupants.length) throw new Error(`Worktree is occupied by ${occupants.map((a) => a.name ?? a.pane_id ?? "an unowned session").join(", ")}. Refusing explicit reuse; omit cwd for fresh isolation. Occupancy does not prove writer status.`);
-        assertNoOtherWriter(ctx, live, tree, record.launchId);
+        if (occupants.length) throw new Error(`Worktree is occupied by ${occupants.map((a) => a.name ?? a.pane_id ?? "an unowned session").join(", ")}. Refusing explicit reuse; ${host.kind === "hc" ? "settle them or ask the owner for another linked task tree" : "omit cwd for fresh isolation"}. Occupancy does not prove writer status.`);
+        assertNoOtherWriter(ctx, host, live, tree, record.launchId);
       }
       if (role === "delivery-lead") {
         const prior = ownLaunches(ctx).filter((r) => canonicalRole(r.role) === role && r.worktreeKey === tree.key && r.launchId !== record.launchId && r.phase !== "failed-before-pane");
         if (prior.length) previousOwner = describeLaunch(ctx, prior[prior.length - 1]);
-        // Herdr owns this tree; reuse the admission gate without adding a persistent claim.
-        ws = await managedWorkspace(pi, current, signal);
+        // Herdr owns this tree; reuse the admission gate without adding a persistent claim. hc has no native worktree registry.
+        if (host.kind === "herdr") ws = await managedWorkspace(pi, current, signal);
         return runPane();
       }
       const claim: WriterClaim = { version: 1, ownerSessionId: record.ownerSessionId, ownerSessionFile, childSessionId: record.childSessionId, launchId: record.launchId,
@@ -734,6 +1003,9 @@ async function launch(pi: ExtensionAPI, ctx: ExtensionContext, request: LaunchRe
     throw new Error(`${message} — ${inspect()}`);
   }
 }
+
+const hcDeliveryNote = (result: { paneId: string; childSessionId: string; messageId?: string }) =>
+  `Intercom accepted the task for session ${result.childSessionId} (message ${result.messageId ?? "id unknown"}). Execution remains unverified. Continue with Intercom to that session ID; inspect with ${inspectCommands("hc", result.paneId)}.`;
 
 function parseDelegate(args: string): LaunchRequest {
   const options: Omit<LaunchRequest, "name" | "task"> = {};
@@ -769,6 +1041,7 @@ function parseDelegate(args: string): LaunchRequest {
 
 async function releaseWorktree(pi: ExtensionAPI, ctx: ExtensionContext, requested: string, signal?: AbortSignal) {
   assertPaneLaunch();
+  const host = await resolveHost(pi, ctx, signal);
   const cwd = launchDirectory(pi, ctx, requested);
   const tree = await worktreeIdentity(pi, cwd, signal);
   if (tree.key === tree.common) throw new Error("Only a linked task worktree can have its writer claim released");
@@ -779,8 +1052,9 @@ async function releaseWorktree(pi: ExtensionAPI, ctx: ExtensionContext, requeste
     if (claim.ownerSessionId !== ctx.sessionManager.getSessionId() || claim.ownerSessionFile !== nativeOwnerFile(ctx)) throw new Error("Only the UUID and canonical-file-bound owner session may release this claim; copied or moved session files grant no ownership");
     const record = ownLaunches(ctx).find((r) => r.launchId === claim.launchId && r.childSessionId === claim.childSessionId && r.worktreeKey === tree.key && r.claimHash === stored.hash);
     if (!record) throw new Error("Native launch ownership is uncertain; keep the claim");
-    if (record.phase !== "failed-before-pane" || record.paneId) throw new Error("Post-start or uncertain writer claims stay held: pane absence cannot prove detached workers stopped. Completed Coder worktrees cannot be reassigned through the launcher yet. Use fresh isolation; do not remove the claim. Post-start reconciliation/release is deferred.");
-    const agents = await agentList(pi, signal);
+    if (foreign(record, host)) throw new Error(`This claim was recorded on ${record.host === "hc" ? `herdr-core ${record.hcCore ?? "unknown"}` : "the Herdr TUI"}; release it from that host. Keep the claim`);
+    if (record.phase !== "failed-before-pane" || record.paneId) throw new Error(`Post-start or uncertain writer claims stay held: pane absence cannot prove detached workers stopped. Completed Coder worktrees cannot be reassigned through the launcher yet. ${host.kind === "hc" ? "Ask the owner for another linked task tree" : "Use fresh isolation"}; do not remove the claim. Post-start reconciliation/release is deferred.`);
+    const agents = await agentList(pi, host, signal);
     if (agents.some((a) => typeof a.pane_id !== "string")) throw new Error("Native agent identity is incomplete; keep the claim");
     if (agents.some((a) => sessionMatches(a.agent_session, claim.childSessionId))) throw new Error("An associated child was observed despite the pre-pane failure record; keep the claim");
     const occupants = await sameTreeOccupants(pi, agents, tree, signal);
@@ -801,20 +1075,42 @@ export default function herdrFleet(pi: ExtensionAPI) {
     }
   });
   let sessionManager: ExtensionContext["sessionManager"] | undefined;
-  pi.on("session_start", (_event, ctx) => { sessionManager = ctx.sessionManager; });
+  pi.on("session_start", (_event, ctx) => {
+    sessionManager = ctx.sessionManager;
+    reportSessionTitle(ctx);
+  });
   pi.events.on("intercom:session-identity", (data) => {
     if (!data || typeof data !== "object") return;
     const request = data as { version?: unknown; claim?: (id: string) => void };
     if (request.version === 1 && typeof request.claim === "function" && sessionManager) request.claim(sessionManager.getSessionId());
   });
-  pi.on("session_shutdown", () => { sessionManager = undefined; });
+  if (process.env.HC_TERMINAL_ID) {
+    const intercom = { channel: undefined as IntercomChannel | undefined, results: new Map<string, (result: OutboxResult) => void>() };
+    intercoms.set(pi, intercom);
+    // Intercom may load before or after this extension; register once, whichever comes first.
+    const register = () => {
+      if (!intercom.channel) pi.events.emit("intercom:extension-register", { namespace: "pawprint-fleet", ownerEligible: false, onEvent: () => undefined, onReady: (channel: IntercomChannel) => { intercom.channel = channel; } });
+    };
+    pi.events.on("intercom:extension-registry-ready", register);
+    register();
+    pi.events.on("intercom:outbox-result", (data) => {
+      const result = data as OutboxResult;
+      if (typeof result?.requestId === "string") intercom.results.get(result.requestId)?.(result);
+    });
+  }
+  pi.on("session_shutdown", () => {
+    sessionManager = undefined;
+    if (process.env.HC_TERMINAL_ID && process.env.HERDR_ENV !== "1") process.title = "pi";
+  });
   pi.registerCommand("fleet", {
-    description: "Fleet status surface: herdr agents with live state",
+    description: "Fleet status surface: this host's agents with live state",
     handler: async (_args, ctx) => {
       try {
-        const agents = await agentList(pi);
+        const host = await resolveHost(pi, ctx, ctx.signal);
+        // hc lists every terminal; hide plain shells from display, like Herdr.
+        const agents = (await agentList(pi, host, ctx.signal)).filter((a) => !a.shell);
         if (agents.length === 0) {
-          ctx.ui.notify("No herdr agents found.", "info");
+          ctx.ui.notify(`No ${host.kind === "hc" ? "herdr-core" : "herdr"} agents found.`, "info");
           return;
         }
         agents.sort(
@@ -824,7 +1120,7 @@ export default function herdrFleet(pi: ExtensionAPI) {
         const lines = agents.map((a) => {
           const name = a.name ?? a.cwd?.split("/").pop() ?? a.pane_id ?? "?";
           const cwd = (a.cwd ?? "").replace(process.env.HOME ?? "", "~");
-          const mine = launches.some((record) => record.phase !== "released" && record.paneId === a.pane_id && sessionMatches(a.agent_session, record.childSessionId));
+          const mine = launches.some((record) => record.phase !== "released" && !foreign(record, host) && record.paneId === a.pane_id && sessionMatches(a.agent_session, record.childSessionId));
           const owner = mine ? "[mine]" : "[yours]";
           return `${a.focused ? "→" : " "} ${ICON[a.agent_status ?? ""] ?? "?"} ${name}  ${cwd}  ${owner}`;
         });
@@ -842,7 +1138,7 @@ export default function herdrFleet(pi: ExtensionAPI) {
       try {
         const result = await launch(pi, ctx, parseDelegate(args), ctx.signal);
         ctx.ui.notify(
-          `🐑 ${result.name} delegated — ${result.role}/${result.mode}, ${result.model}/${result.thinking} in ${result.cwd}${result.branch ? `; branch ${result.branch}, base ${result.baseCommit}` : ""}; \`herdr agent focus ${result.name}\` to watch. Task PTY writes acknowledged. Consumption and execution remain unverified. Fresh Pi uses that directory's resources and project-trust checks.${previousOwnerNote(result.previousOwner)}${retainedAuthorNote(result.retainedAuthorNote)}`,
+          `🐑 ${result.name} delegated — ${result.role}/${result.mode}, ${result.model}/${result.thinking} in ${result.cwd}${result.branch ? `; branch ${result.branch}, base ${result.baseCommit}` : ""}; ${result.host === "hc" ? hcDeliveryNote(result) : `\`herdr agent focus ${result.name}\` to watch. Task PTY writes acknowledged. Consumption and execution remain unverified.`} Fresh Pi uses that directory's resources and project-trust checks.${previousOwnerNote(result.previousOwner)}${retainedAuthorNote(result.retainedAuthorNote)}`,
           "info"
         );
       } catch (e) {
@@ -855,20 +1151,20 @@ export default function herdrFleet(pi: ExtensionAPI) {
   if (!isHeadlessChild()) pi.registerTool({
     name: "launch_agent",
     label: "Launch Pane Agent",
-    description: "Launch a native Delivery Lead, Coordinator, full Coder or supervised leaf in a no-focus Herdr tab.",
+    description: "Launch a native Delivery Lead, Coordinator, full Coder or supervised leaf in a no-focus Herdr tab, or a child terminal of the caller on herdr-core.",
     promptSnippet: "Launch an independently owned pane workstream with an explicit role profile",
     promptGuidelines: [
       "Use launch_agent for native Herdr mains and leaf roles. There is no headless delegation runner.",
       "For cross-family review, launch_agent reviewer/reviewer-security accepts reviewFamily: anthropic for OpenAI-authored output (including Astra), openai for Anthropic-authored output. Models come from the role's reviewModels config; omission keeps its default model and effort stays unchanged.",
-      "For a code delivery, first create the native herdr worktree, then use role delivery-lead with its exact cwd (managed-coder is a legacy alias). The Delivery Lead owns a high-quality change: it launches sequential native worker and fresh reviewer leaves with qualified models and role efforts, unblocks and mediates them, and escalates stuck work to its parent. The launching parent owns final acceptance and native cleanup. No persistent writer claim is added.",
+      "For a code delivery, first create the native herdr worktree (on herdr-core, use the linked task worktree its owner supplied; agents create no worktree there), then use role delivery-lead with its exact cwd (managed-coder is a legacy alias). The Delivery Lead owns a high-quality change: it launches sequential native worker and fresh reviewer leaves with qualified models and role efforts, unblocks and mediates them, and escalates stuck work to its parent. The launching parent owns final acceptance and native cleanup. No persistent writer claim is added.",
       "Code leaves require their delivery owner's current native identity in the same explicit task tree; launch history does not block a human-requested replacement. The launcher refuses live agents in the tree and the caller's own uncertain launches; it cannot see a closed predecessor's detached commands, so check those manually before taking over. They create no worktree or persistent claim. Uncertain launches block replacement. Fixer (trivial configuration only) and writer require an unclaimed linked task tree for repository edits; scout/context-builder/oracle/debugger use their explicit assigned directory.",
-      "Keep one worker, fixer or writer through PR completion, or through the whole change without a PR. Return review findings to that same session with herdr agent prompt; never launch a fresh author for corrections. Reviewer/reviewer-security may launch beside the caller's one own author only when its recorded pane, session and saved session header match and native status is idle or done. Verify the author's command and descendant exits first; idle or done does not prove them. Do not prompt the author while review runs. Close each reviewer before returning findings and use a fresh reviewer for each round.",
+      "Keep one worker, fixer or writer through PR completion, or through the whole change without a PR. Return review findings to that same session with herdr agent prompt (on herdr-core, Intercom send to its recorded session UUID after the identity check); never launch a fresh author for corrections. Reviewer/reviewer-security may launch beside the caller's one own author only when its recorded pane, session and saved session header match and native status is idle or done. Verify the author's command and descendant exits first; idle or done does not prove them. Do not prompt the author while review runs. Close each reviewer before returning findings and use a fresh reviewer for each round.",
       "externalOnly: true admits a writer in an ordinary assigned task directory that Git reports is not a repository, for external records such as Linear: no worktree, setup, install or cleanup, and no repository edits. Reviewer/reviewer-security with externalOnly: true review only the caller's own external-only writer's fixed candidate in that directory.",
-      "Coders default to a fresh linked worktree from the effective repository and committed HEAD. Supply base for repo policy (pawprint: origin/main). Explicit cwd reuses exactly an admitted linked checkout; never combine cwd and base. Coordinators keep directory behavior and reject base.",
+      "Coders default to a fresh linked worktree from the effective repository and committed HEAD. Supply base for repo policy (pawprint: origin/main). Explicit cwd reuses exactly an admitted linked checkout; never combine cwd and base. On herdr-core a Coder requires that explicit owner-supplied cwd. Coordinators keep directory behavior and reject base.",
       "launch_agent is delegated-only, retains parent provenance and requires the verbatim Owner outcome. Unresolved project trust requires human action; noProjectResources explicitly opts out.",
       "Isolate independent workstreams. Sequence work that depends on an unsettled API or migration. Coder parents need persistent native session files. Release only recorded pre-pane failures through release_worktree. Any pane/start attempt or uncertainty keeps the claim; completed Coder worktrees cannot be reassigned through this launcher yet. Post-start reconciliation/release is deferred. Release never cleans Git.",
       "Never retry launch_agent blindly after an uncertain start or delivery; inspect the returned pane first.",
-      "Task submission is sent once without waiting for activity. Success acknowledges PTY writes, not Pi consumption or execution.",
+      "Task submission is sent once without waiting for activity. Success acknowledges PTY writes (on herdr-core, Intercom acceptance), not Pi consumption or execution.",
     ],
     parameters: Type.Object({
       name: Type.String({ pattern: "^[a-z][a-z0-9_-]{0,31}$" }),
@@ -886,7 +1182,7 @@ export default function herdrFleet(pi: ExtensionAPI) {
     async execute(_id, params, signal, _onUpdate, ctx) {
       const result = await launch(pi, ctx, params, signal);
       return {
-        content: [{ type: "text", text: `Launched ${result.name}: ${result.role}/${result.mode}, ${result.model}/${result.thinking}, pane ${result.paneId}, cwd ${result.cwd}, launch ${result.launchId}${result.branch ? `, branch ${result.branch}, base ${result.baseCommit}` : ""}.${result.base ? " Source edits were not transferred." : ""} Task PTY writes acknowledged. Consumption and execution remain unverified. Fresh Pi uses the resulting directory's resources and project-trust checks.${previousOwnerNote(result.previousOwner)}${retainedAuthorNote(result.retainedAuthorNote)}` }],
+        content: [{ type: "text", text: `Launched ${result.name}: ${result.role}/${result.mode}, ${result.model}/${result.thinking}, ${result.host === "hc" ? `terminal ${result.paneId} on core ${result.hcCore}` : `pane ${result.paneId}`}, cwd ${result.cwd}, launch ${result.launchId}${result.branch ? `, branch ${result.branch}, base ${result.baseCommit}` : ""}.${result.base ? " Source edits were not transferred." : ""} ${result.host === "hc" ? hcDeliveryNote(result) : "Task PTY writes acknowledged. Consumption and execution remain unverified."} Fresh Pi uses the resulting directory's resources and project-trust checks.${previousOwnerNote(result.previousOwner)}${retainedAuthorNote(result.retainedAuthorNote)}` }],
         details: result,
       };
     },
@@ -924,10 +1220,11 @@ export default function herdrFleet(pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       try {
         assertPaneLaunch(); // before planWorkspace can spend a model call
+        assertHerdr();
         const noProjectResources = /^--no-approve(?:\s+|$)/.test(args.trim());
         const plan = await planWorkspace(pi, ctx, args.trim().replace(/^--no-approve(?:\s+|$)/, ""));
         const profile = roleProfile("coordinator");
-        const name = finalName(plan.name, await agentList(pi), "coordinator");
+        const name = finalName(plan.name, await agentList(pi, { kind: "herdr", self: process.env.HERDR_PANE_ID }), "coordinator");
         const ws = await herdr(pi, ["workspace", "create", "--cwd", plan.dir, "--label", name, "--env", `PI_CODING_AGENT_DIR=${getAgentDir()}`]);
         const paneId = findPaneId(ws);
         if (!paneId) throw new Error("workspace created but no pane_id in response");
