@@ -159,7 +159,8 @@ otherwise `~/.pi/agent`. The [repository recipe](agent/configs/managed-code-work
 does not replace a missing applied recipe. Pawprint uses `origin/main` and
 `/Users/pantera/work/pawprint-worktrees/<branch>`. Herdr does not fetch.
 
-The parent creates and verifies a fresh native task tree, then launches its owner:
+The parent creates and verifies a fresh native task tree (on hc, a Git worktree with the
+recipe's creation receipt), then launches its owner:
 
 ```js
 launch_agent({
@@ -242,6 +243,8 @@ Preserve ignored evidence before authorized non-force native removal.
 
 A parent in a herdr-core (`hc`) terminal launches child terminals on that core instead.
 One run uses one host; both host environments together are refused.
+There the launching parent creates each task tree with `configs/hc-worktree.ts create` and removes,
+with its non-force `remove`, only trees its own receipt still matches.
 See the herdr-core host section of [delegation](agent/configs/delegation.md) for its
 identity check and inspect, continue and finish commands.
 
@@ -250,9 +253,10 @@ identity check and inspect, continue and finish commands.
 Default sessions and Coordinators use Astra/medium.
 Full-workstream Coder and Delivery Lead retain Astra/high.
 Legacy `role:"coder"` and `role:"coordinator"` APIs remain available.
-Legacy Coder creates a linked tree from committed HEAD or base, or admits explicit cwd.
+Legacy Coder creates a linked tree from committed HEAD or base on the Herdr TUI, or admits explicit cwd.
+On hc it requires explicit cwd.
 Coordinator keeps directory behavior and rejects base.
-Delivery Lead requires an existing native linked cwd and the unique matching workspace.
+Delivery Lead requires an existing linked cwd: on the Herdr TUI a native one with the unique matching workspace.
 `managed-coder` remains a legacy alias of `delivery-lead`.
 It creates neither worktree nor persistent writer claim.
 A live or uncertain earlier launch of any role blocks same-parent replay into that tree.
@@ -559,12 +563,13 @@ fresh task worktree. Code changes of any size follow the
 [managed code workflow](#managed-code-workflow) with the explicit grouped path
 `~/work/pawprint-worktrees/<branch>` and `origin/main` base. New task worktrees
 group there; the main checkout stays `~/work/pawprint`, and existing worktrees stay
-where they are. Only trivial configuration or non-code work outside the
+where they are. On the Herdr TUI, only trivial configuration or non-code work outside the
 code flow can use the direct
 `git -C ~/work/pawprint worktree add ~/work/pawprint-worktrees/<branch> -b <branch> origin/main` path.
+On hc the code flow's launching parent uses the recipe's `configs/hc-worktree.ts` instead.
 Keep the base checkout on `main`; never detach it or author changes there.
 Authorized direct-tree cleanup uses
-`git -C ~/work/pawprint worktree remove <recorded tree path>` after the same
+`git -C ~/work/pawprint -c status.showUntrackedFiles=all worktree remove <recorded tree path>` after the same
 actor/decision/claim/occupant/artifact checks described above. Native trees also
 require the exact workspace identity check. After verified merge and successful
 verified tree removal, delete the delivery's merged task branch locally and remotely

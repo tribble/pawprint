@@ -820,9 +820,9 @@ async function launch(pi: ExtensionAPI, ctx: ExtensionContext, request: LaunchRe
   if (!isRole(role)) throw new Error(`role must be ${ROLES.join(", ")}`);
   const leaf = isLeafRole(role);
   if (leaf && request.cwd === undefined) throw new Error("Leaf launch requires its assigned explicit cwd");
-  if (role === "delivery-lead" && request.cwd === undefined) throw new Error(process.env.HC_TERMINAL_ID ? "delivery-lead requires the linked task worktree cwd its owner supplied" : "delivery-lead requires the cwd returned by native herdr worktree create");
-  // herdr-core grants no Git worktree authority: an hc Coder works only in a linked tree its owner supplied.
-  if (role === "coder" && request.cwd === undefined && hostKind() === "hc") throw new Error("On herdr-core a Coder needs an explicit cwd: a linked task worktree its owner already created. The launcher creates no Git worktree there. No Git, terminal or claim was created.");
+  if (role === "delivery-lead" && request.cwd === undefined) throw new Error(process.env.HC_TERMINAL_ID ? "delivery-lead requires an explicit linked task worktree cwd: one you created with configs/hc-worktree.ts as in managed-code-workflow.md, or a verified tree the human supplied" : "delivery-lead requires the cwd returned by native herdr worktree create");
+  // On herdr-core the launching parent creates the tree with Git; the launcher only admits an explicit cwd.
+  if (role === "coder" && request.cwd === undefined && hostKind() === "hc") throw new Error("On herdr-core a Coder needs an explicit linked task worktree cwd: one you created with configs/hc-worktree.ts as in managed-code-workflow.md, or a verified tree the human supplied. The launcher creates no Git worktree there. No Git, terminal or claim was created.");
   if (mode !== "delegated") throw new Error("/delegate and launch_agent are delegated-only; use human /ws for an interactive Coordinator");
   if (request.noProjectResources !== undefined && typeof request.noProjectResources !== "boolean") throw new Error("noProjectResources must be an explicit boolean opt-out");
   if (request.externalOnly !== undefined && (typeof request.externalOnly !== "boolean" || (request.externalOnly && role !== "writer" && !isReviewRole(role)))) {
@@ -869,7 +869,7 @@ async function launch(pi: ExtensionAPI, ctx: ExtensionContext, request: LaunchRe
     if (host.kind === "hc") samePool(pool);
     save(host.kind === "hc" ? "spawn-requested" : "tab-requested");
     tabAttempted = true;
-    const env = [`PI_CODING_AGENT_DIR=${getAgentDir()}`, `PI_SPAWNED_BY=${parent}`, ...(leaf ? ["PAWPRINT_FLEET_LEAF=1"] : [])];
+    const env = [`PI_CODING_AGENT_DIR=${getAgentDir()}`, ...(leaf ? ["PAWPRINT_FLEET_LEAF=1"] : [])];
     const piArgs = ["--session-id", record.childSessionId, ...profileArgs(name, profile, mode, parent), ...(optOut ? ["--no-approve"] : [])];
     let paneId: string;
     if (host.kind === "hc") {
@@ -981,7 +981,7 @@ async function launch(pi: ExtensionAPI, ctx: ExtensionContext, request: LaunchRe
       if (request.cwd !== undefined) {
         const live = await agentList(pi, host, signal);
         const occupants = await sameTreeOccupants(pi, live, tree, signal);
-        if (occupants.length) throw new Error(`Worktree is occupied by ${occupants.map((a) => a.name ?? a.pane_id ?? "an unowned session").join(", ")}. Refusing explicit reuse; ${host.kind === "hc" ? "settle them or ask the owner for another linked task tree" : "omit cwd for fresh isolation"}. Occupancy does not prove writer status.`);
+        if (occupants.length) throw new Error(`Worktree is occupied by ${occupants.map((a) => a.name ?? a.pane_id ?? "an unowned session").join(", ")}. Refusing explicit reuse; ${host.kind === "hc" ? "settle them or create another linked task tree with configs/hc-worktree.ts" : "omit cwd for fresh isolation"}. Occupancy does not prove writer status.`);
         assertNoOtherWriter(ctx, host, live, tree, record.launchId);
       }
       if (role === "delivery-lead") {
@@ -1022,7 +1022,7 @@ function parseDelegate(args: string): LaunchRequest {
       continue;
     }
     const option = rest.match(/^--(role|review-family|mode|cwd|base)\s+(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+|$)/);
-    if (!option) throw new Error("Usage: /delegate [--role <main-or-leaf-role>] [--review-family <openai|anthropic>] [--external-only] [--cwd <assigned-directory> | --base <ref>] [--no-approve] <name> <task>");
+    if (!option) throw new Error("Usage: /delegate [--role <main-or-leaf-role>] [--review-family <openai|anthropic>] [--external-only] [--cwd <assigned-directory> | --base <ref> (Herdr TUI Coder)] [--no-approve] <name> <task>");
     const value = option[2] ?? option[3] ?? option[4];
     if (option[1] === "role") options.role = value as LaunchRequest["role"];
     else if (option[1] === "review-family") options.reviewFamily = value;
@@ -1053,7 +1053,7 @@ async function releaseWorktree(pi: ExtensionAPI, ctx: ExtensionContext, requeste
     const record = ownLaunches(ctx).find((r) => r.launchId === claim.launchId && r.childSessionId === claim.childSessionId && r.worktreeKey === tree.key && r.claimHash === stored.hash);
     if (!record) throw new Error("Native launch ownership is uncertain; keep the claim");
     if (foreign(record, host)) throw new Error(`This claim was recorded on ${record.host === "hc" ? `herdr-core ${record.hcCore ?? "unknown"}` : "the Herdr TUI"}; release it from that host. Keep the claim`);
-    if (record.phase !== "failed-before-pane" || record.paneId) throw new Error(`Post-start or uncertain writer claims stay held: pane absence cannot prove detached workers stopped. Completed Coder worktrees cannot be reassigned through the launcher yet. ${host.kind === "hc" ? "Ask the owner for another linked task tree" : "Use fresh isolation"}; do not remove the claim. Post-start reconciliation/release is deferred.`);
+    if (record.phase !== "failed-before-pane" || record.paneId) throw new Error(`Post-start or uncertain writer claims stay held: pane absence cannot prove detached workers stopped. Completed Coder worktrees cannot be reassigned through the launcher yet. ${host.kind === "hc" ? "Create another linked task tree with configs/hc-worktree.ts" : "Use fresh isolation"}; do not remove the claim. Post-start reconciliation/release is deferred.`);
     const agents = await agentList(pi, host, signal);
     if (agents.some((a) => typeof a.pane_id !== "string")) throw new Error("Native agent identity is incomplete; keep the claim");
     if (agents.some((a) => sessionMatches(a.agent_session, claim.childSessionId))) throw new Error("An associated child was observed despite the pre-pane failure record; keep the claim");
@@ -1156,11 +1156,11 @@ export default function herdrFleet(pi: ExtensionAPI) {
     promptGuidelines: [
       "Use launch_agent for native Herdr mains and leaf roles. There is no headless delegation runner.",
       "For cross-family review, launch_agent reviewer/reviewer-security accepts reviewFamily: anthropic for OpenAI-authored output (including Astra), openai for Anthropic-authored output. Models come from the role's reviewModels config; omission keeps its default model and effort stays unchanged.",
-      "For a code delivery, first create the native herdr worktree (on herdr-core, use the linked task worktree its owner supplied; agents create no worktree there), then use role delivery-lead with its exact cwd (managed-coder is a legacy alias). The Delivery Lead owns a high-quality change: it launches sequential native worker and fresh reviewer leaves with qualified models and role efforts, unblocks and mediates them, and escalates stuck work to its parent. The launching parent owns final acceptance and native cleanup. No persistent writer claim is added.",
+      "For a code delivery, first create the native herdr worktree (on herdr-core, create it with configs/hc-worktree.ts as in the managed-code-workflow recipe, or use a verified tree the human supplied; the launcher creates none, and you remove only trees your own creation receipt matches), then use role delivery-lead with its exact cwd (managed-coder is a legacy alias). The Delivery Lead owns a high-quality change: it launches sequential native worker and fresh reviewer leaves with qualified models and role efforts, unblocks and mediates them, and escalates stuck work to its parent. The launching parent owns final acceptance and native cleanup. No persistent writer claim is added.",
       "Code leaves require their delivery owner's current native identity in the same explicit task tree; launch history does not block a human-requested replacement. The launcher refuses live agents in the tree and the caller's own uncertain launches; it cannot see a closed predecessor's detached commands, so check those manually before taking over. They create no worktree or persistent claim. Uncertain launches block replacement. Fixer (trivial configuration only) and writer require an unclaimed linked task tree for repository edits; scout/context-builder/oracle/debugger use their explicit assigned directory.",
       "Keep one worker, fixer or writer through PR completion, or through the whole change without a PR. Return review findings to that same session with herdr agent prompt (on herdr-core, Intercom send to its recorded session UUID after the identity check); never launch a fresh author for corrections. Reviewer/reviewer-security may launch beside the caller's one own author only when its recorded pane, session and saved session header match and native status is idle or done. Verify the author's command and descendant exits first; idle or done does not prove them. Do not prompt the author while review runs. Close each reviewer before returning findings and use a fresh reviewer for each round.",
       "externalOnly: true admits a writer in an ordinary assigned task directory that Git reports is not a repository, for external records such as Linear: no worktree, setup, install or cleanup, and no repository edits. Reviewer/reviewer-security with externalOnly: true review only the caller's own external-only writer's fixed candidate in that directory.",
-      "Coders default to a fresh linked worktree from the effective repository and committed HEAD. Supply base for repo policy (pawprint: origin/main). Explicit cwd reuses exactly an admitted linked checkout; never combine cwd and base. On herdr-core a Coder requires that explicit owner-supplied cwd. Coordinators keep directory behavior and reject base.",
+      "On the Herdr TUI, Coders default to a fresh linked worktree from the effective repository and committed HEAD; supply base for repo policy (pawprint: origin/main). Explicit cwd reuses exactly an admitted linked checkout; never combine cwd and base. On herdr-core a Coder requires an explicit linked cwd and takes no base; a supplied cwd is admitted, never parent-owned for removal merely because it was supplied. Coordinators keep directory behavior and reject base.",
       "launch_agent is delegated-only, retains parent provenance and requires the verbatim Owner outcome. Unresolved project trust requires human action; noProjectResources explicitly opts out.",
       "Isolate independent workstreams. Sequence work that depends on an unsettled API or migration. Coder parents need persistent native session files. Release only recorded pre-pane failures through release_worktree. Any pane/start attempt or uncertainty keeps the claim; completed Coder worktrees cannot be reassigned through this launcher yet. Post-start reconciliation/release is deferred. Release never cleans Git.",
       "Never retry launch_agent blindly after an uncertain start or delivery; inspect the returned pane first.",
@@ -1172,8 +1172,8 @@ export default function herdrFleet(pi: ExtensionAPI) {
       role: Type.Optional(StringEnum(INPUT_ROLES, { description: "managed-coder is a legacy alias of delivery-lead." })),
       reviewFamily: Type.Optional(StringEnum(REVIEW_FAMILIES, { description: "Reviewer model family, only for reviewer/reviewer-security. Omit to use the role default." })),
       mode: Type.Optional(StringEnum(["delegated"] as const)),
-      cwd: Type.Optional(Type.String({ minLength: 1, description: "Required for delivery-lead and leaves: assigned task directory. Code leaves must stay in their admitted owner tree. Legacy Coder reuses a linked checkout; Coordinator directory is unchanged. Supports ~." })),
-      base: Type.Optional(Type.String({ minLength: 1, description: "Committed base ref for a new Coder worktree; defaults HEAD. Pawprint callers supply origin/main. Invalid with cwd or Coordinator." })),
+      cwd: Type.Optional(Type.String({ minLength: 1, description: "Required for delivery-lead and leaves: assigned task directory. Code leaves must stay in their admitted owner tree. Legacy Coder reuses a linked checkout (required on herdr-core); Coordinator directory is unchanged. Supports ~." })),
+      base: Type.Optional(Type.String({ minLength: 1, description: "Herdr TUI only: committed base ref for a new Coder worktree; defaults HEAD. Pawprint callers supply origin/main. Invalid with cwd, Coordinator or herdr-core." })),
       noProjectResources: Type.Optional(Type.Boolean({ description: "Explicitly decline trust-gated project resources for this child (--no-approve)" })),
       externalOnly: Type.Optional(Type.Boolean({ description: "Writer, or review of the caller's own external-only writer, in an ordinary non-Git task directory. Never repository edits (--external-only)." })),
     }, { additionalProperties: false }),

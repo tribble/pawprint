@@ -1,7 +1,7 @@
 // herdr-fleet.ts on a herdr-core (hc) host: one host per run, Pi's own process title as the live session proof.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -114,8 +114,9 @@ test("hc: a leaf runs as the caller's child terminal and gets the brief once, af
   assert.deepEqual(run.slice(0, run.indexOf("--") + 1), ["run", "--bg", "--json", "--name", "scout", "--cwd", dir, "--no-notify", "--outlive-parent", "--"]);
   const argv = run.slice(run.indexOf("--") + 1);
   assert.deepEqual(argv.slice(0, 15), ["/usr/bin/env", "-u", "HERDR_ENV", "-u", "HERDR_PANE_ID", "-u", "HERDR_TAB_ID", "-u", "HERDR_WORKSPACE_ID", "-u", "HERDR_SOCKET_PATH", "-u", "HERDR_BIN_PATH", "-u", "PI_INTERCOM_SCOPE_ID"], "an absolute program is never an hc template; children never inherit Herdr metadata or the core's Intercom pool");
-  assert.deepEqual(argv.slice(15, 20), [`PI_CODING_AGENT_DIR=${new URL("../agent", import.meta.url).pathname}`, "PI_SPAWNED_BY=hc-owner", "PAWPRINT_FLEET_LEAF=1", "pi", "--session-id"], "the default pool stays unset");
-  assert.equal(argv[20], record.childSessionId);
+  assert.deepEqual(argv.slice(15, 19), [`PI_CODING_AGENT_DIR=${new URL("../agent", import.meta.url).pathname}`, "PAWPRINT_FLEET_LEAF=1", "pi", "--session-id"], "the default pool stays unset; no PI_SPAWNED_BY export");
+  assert.equal(argv[19], record.childSessionId);
+  assert.ok(argv.at(-1).includes("Your parent is intercom session `hc-owner`"), "parent tracking stays in the mode instructions");
   assert.ok(!argv.some((arg: string) => arg.includes("Keep source work intact")), "the brief never enters durable process argv");
   assert.equal(parent.outbox.length, 1, "one Intercom outbox send, addressed to the child's full session UUID");
   assert.deepEqual([parent.outbox[0].version, parent.outbox[0].to, parent.outbox[0].extensionId], [1, record.childSessionId, "pawprint-fleet"]);
@@ -269,13 +270,31 @@ test("hc: /ws is a Herdr TUI command and is refused before planning", async () =
   assert.deepEqual(parent.pi.execCalls, []);
 });
 
-test("hc: a Coder without an owner-supplied linked cwd is refused before any Git, terminal or claim", async () => {
+test("hc: a Coder or Delivery Lead without a linked cwd is refused before any Git, terminal or claim", async () => {
   const cwd = linked();
   const parent = hcParent(cwd);
   const worktreesBefore = git(cwd, "worktree", "list", "--porcelain");
-  await assert.rejects(parent.launch({ name: "impl", role: "coder" }), /On herdr-core a Coder needs an explicit cwd[\s\S]*creates no Git worktree/);
+  await assert.rejects(parent.launch({ name: "impl", role: "coder" }), /On herdr-core a Coder needs an explicit linked task worktree cwd: one you created with configs\/hc-worktree\.ts[\s\S]*or a verified tree the human supplied[\s\S]*creates no Git worktree/);
+  await assert.rejects(parent.launch({ name: "lead", role: "delivery-lead" }), /delivery-lead requires an explicit linked task worktree cwd: one you created with configs\/hc-worktree\.ts[\s\S]*or a verified tree the human supplied/);
   assert.deepEqual(parent.pi.execCalls, []);
   assert.equal(git(cwd, "worktree", "list", "--porcelain"), worktreesBefore);
+});
+
+test("hc: shipped guidance keeps tree creation with the launching parent and every Git removal non-force with untracked files visible", () => {
+  const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const sources = ["AGENTS.md", "README.md", "agent/AGENTS.md", "agent/configs/delegation.md", "agent/configs/managed-code-workflow.md",
+    "agent/configs/delivery-lead.md", "agent/configs/session-role-coder.md", "agent/configs/session-role-coordinator.md", "extensions/herdr-fleet.ts"].map((path) => [path, read(path)] as const);
+  const guidelines = hcParent(realpathSync.native(mktmp("hc-guide"))).pi.tools.launch_agent.promptGuidelines.join("\n");
+  for (const [path, text] of [...sources, ["launch_agent guidelines", guidelines] as const]) {
+    assert.doesNotMatch(text, /owner supplies|its owner supplied|create no tree|agents create no worktree|no Git worktree authority|ask the owner for another linked task tree/i, path);
+    // showUntrackedFiles=no would let a non-force removal delete untracked files.
+    for (const [command] of text.matchAll(/git -C \S+ (?:-c \S+ )?worktree remove[^`\n]*/g)) {
+      assert.match(command, /-c status\.showUntrackedFiles=all worktree remove/, `${path}: ${command}`);
+      assert.doesNotMatch(command, /--force|\s-f\b/, `${path}: ${command}`);
+    }
+  }
+  assert.match(read("agent/configs/managed-code-workflow.md"), /node <agent-dir>\/configs\/hc-worktree\.ts remove <receipt file> <receipt sha256>/, "hc removal goes through the checked helper");
+  assert.match(read("agent/AGENTS.md"), /on hc the launching parent instead runs the recipe's `node <agent-dir>\/configs\/hc-worktree\.ts remove <receipt> <sha256>`/);
 });
 
 test("hc: every live terminal occupies its tree, including a plain shell that may be running a script", async () => {
@@ -293,7 +312,7 @@ test("hc: every live terminal occupies its tree, including a plain shell that ma
   await assert.rejects(withShell.launch({ name: "lead", role: "delivery-lead", cwd: shellTree }), /occupied by shell/);
   // An explicit Coder reuse on hc names a recovery that exists there.
   await assert.rejects(withShell.launch({ name: "impl", role: "coder", cwd: shellTree }), (error: Error) =>
-    /occupied by shell\. Refusing explicit reuse; settle them or ask the owner for another linked task tree\./.test(error.message) && !/omit cwd/.test(error.message));
+    /occupied by shell\. Refusing explicit reuse; settle them or create another linked task tree with configs\/hc-worktree\.ts\./.test(error.message) && !/omit cwd/.test(error.message));
   assert.ok(!withShell.hcCalls().some((call: string[]) => call[0] === "run"));
 });
 

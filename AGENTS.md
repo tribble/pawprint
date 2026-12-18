@@ -28,8 +28,12 @@ piece"). This file is for changing this repo.
   Do not substitute repository source for a missing applied recipe. The recipe covers
   preflight, canonical repository/path/base checks, persistent parent identity,
   native launch/session/file/pane identities, acceptance, actor closure, claims, occupants,
-  artifact preservation and authorized non-force cleanup. Pawprint's native creation is
+  artifact preservation and authorized non-force cleanup. On the Herdr TUI, pawprint's native creation is
   `herdr worktree create --cwd /Users/pantera/work/pawprint --branch <branch> --base origin/main --path /Users/pantera/work/pawprint-worktrees/<branch> --label <branch> --no-focus`.
+  On herdr-core (hc) the full launching parent instead creates the tree with the recipe's
+  `node <agent-dir>/configs/hc-worktree.ts create /Users/pantera/work/pawprint <branch> /Users/pantera/work/pawprint-worktrees/<branch> <resolved origin/main commit> <receipt>`,
+  saves its receipt and later removes, with the helper's `remove`, only a tree that receipt still matches.
+  A verified tree the human supplies on hc is admitted as an explicit cwd but stays the human's to remove.
   New pawprint task worktrees group under `~/work/pawprint-worktrees/<branch>`; the main checkout stays `~/work/pawprint`.
   Existing worktrees stay where they are; cleanup follows each tree's recorded actual path.
   Delegate at the actual verified returned path. A responsive Coordinator owns a broad project and launches multiple concurrent independent
@@ -43,7 +47,8 @@ piece"). This file is for changing this repo.
   them. Put them in the brief, not after the review passes.
   Existing managed participants execute their assigned roles without recursive wrapping.
   Leaves and narrowly scoped agents receiving code outside this flow stop and ask a
-  capable parent for routing. Never create a tree through shell, raise depth or edit inline to bypass it.
+  capable parent for routing. They never create a tree through shell, raise depth or edit inline to bypass it;
+  only the full launching parent on hc creates one, with the recipe's Git commands.
   There is no legacy pane-Coder exception. A claimed or narrowly assigned pane tree
   cannot become a managed tree. Escalate an assignment that cannot enter the flow
   within its authority and scope to its launching parent. Do not bypass claims or
@@ -71,12 +76,14 @@ piece"). This file is for changing this repo.
   Native leaves use `launch_agent({name,role,cwd,task})`. Role profiles supply qualified models,
   explicit native efforts and complete contracts in the actual prompt. Herdr owns lifecycle;
   standalone pi-intercom owns messaging. See `agent/configs/delegation.md`.
-  Only trivial configuration or non-code work outside the code flow can use direct
-  `git -C ~/work/pawprint worktree add ~/work/pawprint-worktrees/<branch> -b <branch> origin/main`.
-  Authorized direct-tree cleanup uses `git -C ~/work/pawprint worktree remove <recorded tree path>`
+  On the Herdr TUI, only trivial configuration or non-code work outside the code flow can use direct
+  `git -C ~/work/pawprint worktree add ~/work/pawprint-worktrees/<branch> -b <branch> origin/main`;
+  on hc the code flow uses the helper above instead.
+  Authorized direct-tree cleanup uses `git -C ~/work/pawprint -c status.showUntrackedFiles=all worktree remove <recorded tree path>`
   (`~/work/pawprint-worktrees/<branch>` for trees created under this convention)
   after the same actor/decision/claim/occupant/artifact checks in the shared recipe.
-  Native cleanup also requires its fresh exact workspace identity check.
+  Native cleanup also requires its fresh exact workspace identity check; hc cleanup uses
+  the helper's `remove`, which reruns the receipt, occupant, index-flag and clean-status checks.
   An unexpected occupant is a reason to investigate before reporting cleanup blocked:
   inspect its live process identity, the native creation/event records and configured
   lifecycle hooks, since hook-created companions can follow the creation receipt and be
