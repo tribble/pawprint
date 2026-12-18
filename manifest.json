@@ -16,6 +16,7 @@
     "configs/session-role-coder.md",
     "configs/delivery-lead.md",
     "configs/delegation.md",
+    "configs/hc-worktree.ts",
     "prompts/github-open-issues-prs.md",
     "prompts/github-open-issues-prs.LICENSE"
   ],
@@ -86,6 +87,11 @@
     "configs/delegation.md": {
       "does": "Native leaf contracts, messaging and owner continuation commands",
       "needs": ["pi-intercom"],
+      "personal": true
+    },
+    "configs/hc-worktree.ts": {
+      "does": "hc parent's task-tree receipt, occupancy check and guarded removal",
+      "needs": ["configs/managed-code-workflow.md"],
       "personal": true
     },
     "prompts/github-open-issues-prs.md": {

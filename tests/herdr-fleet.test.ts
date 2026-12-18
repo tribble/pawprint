@@ -152,7 +152,7 @@ test("/delegate: tab in MY workspace → explicit profile → pane-targeted task
     ["herdr", "agent", "list"],
     // a tab in the caller's workspace (grouped sidebar nests it under the caller), never a new workspace;
     // the spawner is identified by intercom ID, not by its (renamable) session name
-    ["herdr", "tab", "create", "--workspace", "wH", "--cwd", launchedCwd, "--label", "scout", "--no-focus", "--env", `PI_CODING_AGENT_DIR=${sourceAgentDir}`, "--env", `PI_SPAWNED_BY=${MY_ID}`],
+    ["herdr", "tab", "create", "--workspace", "wH", "--cwd", launchedCwd, "--label", "scout", "--no-focus", "--env", `PI_CODING_AGENT_DIR=${sourceAgentDir}`],
   ]);
   const start = calls(pi)[2];
   assert.deepEqual(start.slice(0, 13), ["herdr", "agent", "start", "scout", "--kind", "pi", "--pane", "wH:p2", "--timeout", "60000", "--", "--name", "scout"]);
@@ -512,7 +512,7 @@ test("launch_agent and /delegate share effective cwd, unique names, parent, topo
       assert.equal(pi.state.entries[0].data.sourceCwd, directory, "effective repository, not stale session/process cwd");
       assert.notEqual(calls(pi)[1][6], directory, "Coder gets a new worktree");
       assert.ok(calls(pi)[1].includes("--no-focus"));
-      assert.ok(calls(pi)[1].includes(`PI_SPAWNED_BY=${MY_ID}`));
+      assert.ok(!calls(pi)[1].some((arg: string) => arg.startsWith("PI_SPAWNED_BY=")));
       assert.equal(calls(pi)[2][3], "lead-2");
       assert.ok(calls(pi)[3][4].startsWith(`${task}\n\n`), "verbatim task");
       assert.ok(!calls(pi).flat().includes("--approve"));
@@ -552,7 +552,7 @@ test("role config independently selects model, effort and instructions without c
         assert.ok(readFileSync(start[start.indexOf("--append-system-prompt") + 1], "utf8").includes(`${role === "coder" ? "Coder" : "Coordinator"} selected instructions.`));
         assert.match(start.at(-1), /Mode: delegated/);
         assert.ok(calls(pi)[1].includes(`PI_CODING_AGENT_DIR=${configDir}`));
-        assert.ok(calls(pi)[1].includes(`PI_SPAWNED_BY=${MY_ID}`));
+        assert.ok(!calls(pi)[1].some((arg: string) => arg.startsWith("PI_SPAWNED_BY=")));
         assert.ok(start.at(-1).includes(MY_ID));
         assert.match(start.at(-1), /authority/i);
         assert.match(start.at(-1), /paused/i);

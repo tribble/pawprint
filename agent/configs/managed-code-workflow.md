@@ -10,7 +10,13 @@ The launching parent owns faithful intake, scope, coordination, independent inte
 
 Use Pi 1.5.0 or later and the immutable standalone pi-intercom pin in `settings.json`. Never load both Intercom extensions. Restart Pi to change SDK versions; `/reload` does not upgrade the host. Verify the actual leaf SDK, not merely CLI version. Use persistent native parent sessions. On launch/runtime failure preserve the exact error and native UUID/file/pane/command identities and stop. Do not implement inline or retry blindly. A model transport failure from network loss or laptop sleep pauses the work instead of ending it; recover later as in the network interruption section below.
 
-A parent in a herdr-core terminal follows the same flow on hc, as in the herdr-core host section of `configs/delegation.md`, and needs no Herdr TUI operation. The human owner supplies the linked task tree and owns its creation and removal; agents create and remove no Git worktree there and have no native workspace ID. The parent records the tree's path, branch and base, uses that section's inspect and finish commands with fresh identity checks, and reports the tree and its claims to the owner for cleanup.
+A parent in a herdr-core terminal follows the same flow on hc, as in the herdr-core host section of `configs/delegation.md`, with no Herdr TUI operation or new Space. There the full launching parent creates the fresh linked task tree with `configs/hc-worktree.ts` in place of `herdr worktree create`; pawprint keeps its branch, path and resolved `origin/main` base. After the step 1 checks, from the parent Pi's own bash tool in its hc terminal:
+
+```sh
+node <agent-dir>/configs/hc-worktree.ts create <source repo> <branch> <path> <resolved base commit> "${PI_SESSION_FILE%.jsonl}.hc-receipt.$(printf %s '<branch>' | tr / -).json"
+```
+
+It clears inherited repository-local Git variables for every Git command. It refuses a used branch or an unusable receipt path: a missing directory, an existing file or a place inside any checkout of the repository. It then reserves the receipt file and the checkout directory exclusively, runs `git worktree add`, reads back the linked checkout and records state `created` only after exit 0 and a matching readback. The receipt holds the canonical root, branch, base, Git admin and common directories, the device/inode/birth time of root and admin directory, and the creating parent's session UUID, canonical session file, hc terminal and core. Save the printed receipt and its sha256 in the parent's session; the task plan indexes them and a child-editable copy never replaces them. A path that already exists, a failed add, including a failing checkout hook that leaves a checkout, or any failed readback records state `refused` or `failed`: that path and branch are never parent-owned. Leave them for inspection. Step 2's claim checks still apply; there is no native workspace ID. The launch receipts from `launch_agent` remain the actor evidence. A verified tree the human supplied is admitted as an explicit cwd but, like any cwd the parent merely received, stays the human's: report it and its claims for cleanup. The Delivery Lead, workers and reviewers use the assigned tree and create or remove none. Inspect, continue and finish actors with that section's commands and fresh identity checks.
 
 1. Inspect source status and the repository's authorized base/path policy. Refresh relevant Git state and resolve the immutable base immediately before creation. Confirm the branch is unused and the target path absent, including dangling symlinks and registered worktrees. Herdr does not fetch. New pawprint task worktrees group under `/Users/pantera/work/pawprint-worktrees/<branch>`; the main checkout stays `/Users/pantera/work/pawprint`. Pawprint uses:
 
@@ -33,7 +39,7 @@ A parent in a herdr-core terminal follows the same flow on hc, as in the herdr-c
    });
    ```
 
-   `delivery-lead` requires the existing native linked cwd and rejects `base`. It does not create another worktree or persistent writer claim. Existing legacy Coder/Coordinator APIs and claims remain intact. `managed-coder` is a legacy alias of `delivery-lead`. The shared admission gate rejects concurrent/uncertain admission and observed same-tree occupants. A live or uncertain earlier launch of any role blocks same-parent replay into that tree. After the predecessor closes, the same parent may launch a replacement there. First settle the predecessor and its background commands manually. The receipt names the previous Delivery Lead but does not check its command exits. Native creation/removal remains Herdr's job.
+   `delivery-lead` requires the existing native linked cwd and rejects `base`. It does not create another worktree or persistent writer claim. Existing legacy Coder/Coordinator APIs and claims remain intact. `managed-coder` is a legacy alias of `delivery-lead`. The shared admission gate rejects concurrent/uncertain admission and observed same-tree occupants. A live or uncertain earlier launch of any role blocks same-parent replay into that tree. After the predecessor closes, the same parent may launch a replacement there. First settle the predecessor and its background commands manually. The receipt names the previous Delivery Lead but does not check its command exits. Native creation/removal remains Herdr's job; on hc it is the launching parent's Git commands.
 
    Save launch, native child session and pane IDs from the receipt. Verify the returned native session identity and directory. Do not infer ownership from a name or workspace group. The new Delivery Lead must be a real main: neither Intercom lineage variable may be set. Never strip flags or environment variables to pass that check.
 
@@ -74,6 +80,25 @@ herdr worktree remove --workspace <recorded workspace_id>
 ```
 
 Verify native and Git readback afterward. A dirty refusal means keep and inspect, never force. Native removal leaves the branch. No tool performs cleanup on its own; the parent runs it after the checks above.
+
+On hc, the launching parent removes only a tree its own receipt still matches; the launcher never removes one. Actor closure and owned-command exit evidence above apply unchanged. Then, from the same parent's bash tool, outside the tree:
+
+```sh
+node <agent-dir>/configs/hc-worktree.ts check <receipt file> <receipt sha256>
+node <agent-dir>/configs/hc-worktree.ts remove <receipt file> <receipt sha256> [--ignored-preserved]
+```
+
+Both run every check; `remove` reruns them immediately before `git -c status.showUntrackedFiles=all worktree remove` without `--force`, then confirms the path and worktree entry are gone. The checks:
+
+- The receipt has state `created` and matches its sha256, and the current parent session, canonical file, hc terminal and core match the creating parent's.
+- The same linked checkout: canonical root, admin and common directories, branch, worktree-list entry, and both device/inode/birth-time identities. A tree a human removed and re-added at the same path and branch has a new identity and stays.
+- No occupant: no live hc terminal's `cwd` or `foreground.cwd`, and no process of this user from one `lsof -u` working-directory inventory, is at or under the root. Escaped lsof names are decoded exactly; one that stays ambiguous near the root, or a malformed hc row, is unknown. An occupant blocks removal; never stop it for being there. A failed or incomplete lookup exits 3: keep the tree and retry later.
+- No `pawprint-writer.json` or `pawprint-writer.lock` in the admin directory.
+- No assume-unchanged or skip-worktree flag (`git ls-files -v`); the flags are left as they are.
+- An empty `status --porcelain=v1 --untracked-files=all --ignore-submodules=none` with `status.showUntrackedFiles=all`.
+- Ignored files are listed. Copy the needed ones outside the tree and verify them by hash, then pass `--ignored-preserved`.
+
+Exit 0 means done; 1 refused or failed, 2 occupied and 3 unknown all keep the tree. A `git worktree remove` refusal means keep and inspect. The branch stays for merged-branch deletion below.
 
 ### Merged-branch deletion
 

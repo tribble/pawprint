@@ -14,7 +14,7 @@ The parent owns faithful intake, scope, coordination, independent integrated acc
 
 ## Sequential implementation and review
 
-On a herdr-core (`hc`) host, use the herdr-core host section of `configs/delegation.md` in place of every `herdr` command here. The owner supplies the task tree there.
+On a herdr-core (`hc`) host, use the herdr-core host section of `configs/delegation.md` in place of every `herdr` command here. Your launching parent creates and removes the task tree there; use it as assigned and create or remove none.
 
 Use `launch_agent({name,role:"worker",cwd,task})`. Native role profiles pass Opus/high and the complete worker contract. End the turn after the receipt. Inspect the worker's report and command evidence. Keep that same worker through PR completion, or through the whole change when there is no PR. Before each review, confirm its native status is idle or done and verify its command and descendant exits; idle or done alone does not prove them. Do not prompt the worker while review runs. Close a leaf only after verified final settlement and command/descendant closure, with `herdr pane close <recorded-pane>`, then inspect native state. Immediately before every native prompt or close, run `herdr agent get <recorded-pane>` and require the original recorded session UUID; missing or mismatched identity stops the action. Busy-stop safety is unproven. Do not stop busy actors or infer closure from a result or idle label.
 
