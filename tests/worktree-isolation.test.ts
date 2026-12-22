@@ -420,7 +420,7 @@ test("configuration and non-code leaves use native profiles and their venue with
     ["scout", "claude-sonnet-5-5", "medium"],
     ["context-builder", "claude-sonnet-5-5", "medium"],
     ["oracle", "gpt-6.2-sol", "high"],
-    ["debugger", "gpt-6.2-astra", "high"],
+    ["debugger", "gpt-6.3-astra", "high"],
   ]) {
     const result = await launch(owner, { role, cwd });
     const start = owner.pi.execCalls.findLast((call: string[]) => call[0] === "herdr" && call[2] === "start");
@@ -786,7 +786,7 @@ test("Delivery Lead uses the supplied native tree without a second worktree or p
   assert.equal(existsSync(join(key, "pawprint-writer.lock")), false);
   assert.equal(parent.pi.execCalls.some((call: string[]) => call.includes("add") && call.includes("worktree")), false);
   const start = parent.pi.execCalls.find((call: string[]) => call[0] === "herdr" && call[2] === "start");
-  assert.equal(start[start.indexOf("--model") + 1], "cloudflare-ai-gateway/gpt-6.2-astra");
+  assert.equal(start[start.indexOf("--model") + 1], "cloudflare-ai-gateway/gpt-6.3-astra");
   const contract = start[start.indexOf("--append-system-prompt") + 1];
   assert.equal(contract, new URL("../agent/configs/delivery-lead.md", import.meta.url).pathname);
   assert.match(readFileSync(contract, "utf8"), /^# Delivery Lead/);
