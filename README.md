@@ -100,6 +100,24 @@ with the configured interrupt key. Parallel tools retain their own elapsed time.
 The row clears when the current agent stops. Existing child-agent rows stay
 under their package's control. Retry and compaction keep Pi's native displays.
 
+## Needs you inbox
+
+On herdr-core, an interactive Pi whose agent turn needs you, or stops short of your ask,
+shows one line in Triage's Needs you inbox. The model raises it with `needs_you`. A run
+that ends on an unrecovered model error or output-limit stop raises a generic line
+itself, unless a line is already open. While a dialog or picker holds the keyboard, the
+line is withdrawn; it comes back when the editor has focus again. The line stays through
+settlement and agent messages, and clears when you type a reply. The shipped `plan` and
+`implement` presets keep `needs_you` where it is registered. hc-delegated children
+escalate to their parent instead. Failures outside an agent turn, such as a slash
+command or a model or login problem before the run starts, raise nothing. It needs Pi
+1.6.0 or later.
+
+Rollout: start fresh hc owner sessions or `/reload` existing owner sessions. Delegated
+leaves launched before this change carry `PAWPRINT_FLEET_LEAF=1` and stay off after a
+reload; delegated mains (Delivery Leads, Coders) launched before it carry no marker, so
+do not reload them. Launches after it set `PAWPRINT_DELEGATED=1`.
+
 ## Session recap
 
 `/recap` summarizes the session with the selected model in a detached request.

@@ -92,3 +92,4 @@ export function serializeConversation(messages) {
   }
   return parts.join("\n\n");
 }
+export class CustomEditor {}

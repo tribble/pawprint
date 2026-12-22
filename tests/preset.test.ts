@@ -138,3 +138,20 @@ test("selector path: /preset with no args builds items incl (none), applies choi
   assert.equal(out.systemPrompt, "B\n\nBETA-INST");
   void seenItems;
 });
+
+test("shipped presets keep needs_you only where it is registered, without warning elsewhere", async () => {
+  for (const registered of [true, false]) {
+    for (const name of ["plan", "implement"]) {
+      setAgentDir(join(import.meta.dirname, "..", "agent"));
+      const pi = makePi();
+      const all = ["read", "bash", "edit", "write", "grep", "find", "ls", ...(registered ? ["needs_you"] : [])];
+      pi.getAllTools = () => all.map((name) => ({ name }));
+      presetExtension(pi);
+      const ctx = makeCtx({ cwd: mkdtempSync(join(tmpdir(), "pawprint-preset-cwd-")) });
+      await pi.emit("session_start", {}, ctx);
+      await pi.commands.preset.handler(name, ctx);
+      assert.equal(pi.state.activeTools.includes("needs_you"), registered, `${name} registered=${registered}`);
+      assert.ok(!ctx.notes.some((n: { level: string }) => n.level === "warning"), `${name}: ${JSON.stringify(ctx.notes)}`);
+    }
+  }
+});

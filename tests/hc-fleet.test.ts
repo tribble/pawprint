@@ -120,8 +120,8 @@ test("hc: a leaf runs as the caller's child terminal and gets the brief once, af
   assert.deepEqual(run.slice(0, run.indexOf("--") + 1), ["run", "--bg", "--json", "--name", "scout", "--cwd", dir, "--no-notify", "--outlive-parent", "--"]);
   const argv = run.slice(run.indexOf("--") + 1);
   assert.deepEqual(argv.slice(0, 15), ["/usr/bin/env", "-u", "HERDR_ENV", "-u", "HERDR_PANE_ID", "-u", "HERDR_TAB_ID", "-u", "HERDR_WORKSPACE_ID", "-u", "HERDR_SOCKET_PATH", "-u", "HERDR_BIN_PATH", "-u", "PI_INTERCOM_SCOPE_ID"], "an absolute program is never an hc template; children never inherit Herdr metadata or the core's Intercom pool");
-  assert.deepEqual(argv.slice(15, 19), [`PI_CODING_AGENT_DIR=${new URL("../agent", import.meta.url).pathname}`, "PAWPRINT_FLEET_LEAF=1", "pi", "--session-id"], "the default pool stays unset; no PI_SPAWNED_BY export");
-  assert.equal(argv[19], record.childSessionId);
+  assert.deepEqual(argv.slice(15, 20), [`PI_CODING_AGENT_DIR=${new URL("../agent", import.meta.url).pathname}`, "PAWPRINT_FLEET_LEAF=1", "PAWPRINT_DELEGATED=1", "pi", "--session-id"], "the default pool stays unset; no PI_SPAWNED_BY export; delegated children escalate to their parent, not the Needs you inbox");
+  assert.equal(argv[20], record.childSessionId);
   assert.ok(argv.at(-1).includes("Your parent is intercom session `hc-owner`"), "parent tracking stays in the mode instructions");
   assert.ok(!argv.some((arg: string) => arg.includes("Keep source work intact")), "the brief never enters durable process argv");
   assert.equal(parent.outbox.length, 1, "one Intercom outbox send, addressed to the child's full session UUID");

@@ -894,7 +894,8 @@ async function launch(pi: ExtensionAPI, ctx: ExtensionContext, request: LaunchRe
     if (host.kind === "hc") samePool(pool);
     save(host.kind === "hc" ? "spawn-requested" : "tab-requested");
     tabAttempted = true;
-    const env = [`PI_CODING_AGENT_DIR=${getAgentDir()}`, ...(leaf ? ["PAWPRINT_FLEET_LEAF=1"] : [])];
+    // PAWPRINT_DELEGATED: an hc child escalates to this parent, never to the human's Needs you inbox (needs-you.ts).
+    const env = [`PI_CODING_AGENT_DIR=${getAgentDir()}`, ...(leaf ? ["PAWPRINT_FLEET_LEAF=1"] : []), ...(host.kind === "hc" ? ["PAWPRINT_DELEGATED=1"] : [])];
     const piArgs = ["--session-id", record.childSessionId, ...profileArgs(name, profile, mode, parent), ...(optOut ? ["--no-approve"] : [])];
     let paneId: string;
     if (host.kind === "hc") {
