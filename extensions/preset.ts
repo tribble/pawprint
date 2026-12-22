@@ -151,7 +151,8 @@ export default function presetExtension(pi: ExtensionAPI) {
 		if (preset.tools && preset.tools.length > 0) {
 			const allToolNames = pi.getAllTools().map((t) => t.name);
 			const validTools = preset.tools.filter((t) => allToolNames.includes(t));
-			const invalidTools = preset.tools.filter((t) => !allToolNames.includes(t));
+			// needs_you is registered only in owner-facing herdr-core sessions; elsewhere a preset listing it skips it.
+			const invalidTools = preset.tools.filter((t) => !allToolNames.includes(t) && t !== "needs_you");
 
 			if (invalidTools.length > 0) {
 				ctx.ui.notify(`Preset "${name}": Unknown tools: ${invalidTools.join(", ")}`, "warning");
