@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { mktmp, piPackageDir } from "./fixture.ts";
+import { manifest, manifestDiff, mktmp, piPackageDir } from "./fixture.ts";
 
 const REPO = join(import.meta.dirname, "..");
 const SRC = join(REPO, "agent");
@@ -73,7 +73,10 @@ test("apply: managed values win, runtime/unmanaged survive, sentinels intact, se
   writeFileSync(join(live, "auth.json"), auth);
   writeFileSync(join(live, "mcp-auth.json"), mcpAuth);
   writeFileSync(join(live, "sessions", "synthetic.jsonl"), session);
+  symlinkSync("synthetic.jsonl", join(live, "sessions", "latest.jsonl"));   // a runtime link: kept as a link, never followed
   writeFileSync(join(live, "git", "github.com", "acme", "some-pkg", "clone.txt"), pkgFile);
+  mkdirSync(join(live, "bin"));
+  writeFileSync(join(live, "bin", "fd"), "\xcf\xfa\xed\xfe not-a-real-binary");   // pi's managed binaries live here
   // A source-only file the live dir drifted from: plain copy restores it.
   writeFileSync(join(live, "AGENTS.md"), "live drift\n");
 
@@ -123,13 +126,12 @@ test("apply: managed values win, runtime/unmanaged survive, sentinels intact, se
   // second apply: no write. Epoch mtimes prove the files were not rewritten.
   const settingsPath = join(live, "settings.json");
   const mcpPath = join(live, "mcp.json");
-  const settingsBytes = readFileSync(settingsPath);
-  const mcpBytes = readFileSync(mcpPath);
   utimesSync(settingsPath, new Date(0), new Date(0));
   utimesSync(mcpPath, new Date(0), new Date(0));
+  const before = manifest(live);
   const out2 = runApply(live);
-  assert.deepEqual(readFileSync(settingsPath), settingsBytes);
-  assert.deepEqual(readFileSync(mcpPath), mcpBytes);
+  assert.deepEqual(manifestDiff(before, manifest(live)), [], "the whole live tree is byte-identical after a repeated apply");
+  assert.ok(!out2.includes("imprinted:") && !out2.includes("applied:"), "second apply writes no file");
   assert.equal(statSync(settingsPath).mtimeMs, 0, "settings.json not rewritten");
   assert.equal(statSync(mcpPath).mtimeMs, 0, "mcp.json not rewritten");
   assert.match(out2, /unchanged: .*settings\.json/);

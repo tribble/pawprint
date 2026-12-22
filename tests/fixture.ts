@@ -3,8 +3,9 @@
 // git-ignored `.setup-scratch-*` dirs under this checkout (never /tmp, so test
 // fixtures never leave the task worktree) and is removed at process exit.
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 
 export const REPO = join(import.meta.dirname, "..");
 
@@ -68,4 +69,24 @@ export function setupAll(repo: string, live: string, extra: string[] = [], env =
     encoding: "utf8",
     env: { ...env, HOME: env.HOME === process.env.HOME ? mktmp("setup-home") : env.HOME, PATH: env.PATH === process.env.PATH ? `${dirname(process.execPath)}:${env.PATH}` : env.PATH, PAWPRINT_PI_PKG: piPackageDir() },
   });
+}
+
+/** Every entry under `dir` without following links: file hash, or a symlink's target. */
+export function manifest(dir: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const walk = (d: string) => {
+    for (const e of readdirSync(d)) {
+      const p = join(d, e);
+      const st = lstatSync(p);
+      if (st.isDirectory()) walk(p);
+      else if (st.isSymbolicLink()) out.set(relative(dir, p), "link:" + readlinkSync(p));
+      else out.set(relative(dir, p), createHash("sha256").update(readFileSync(p)).digest("hex"));
+    }
+  };
+  walk(dir);
+  return out;
+}
+export function manifestDiff(a: Map<string, string>, b: Map<string, string>): string[] {
+  const keys = new Set([...a.keys(), ...b.keys()]);
+  return [...keys].filter((k) => a.get(k) !== b.get(k)).sort();
 }
