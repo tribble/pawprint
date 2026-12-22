@@ -67,7 +67,7 @@ Report changed paths and changed-object links, commands and exits, verification,
 | writer | cloudflare-ai-gateway/claude-fable-5-2 | medium | Requested prose or external records only. Preserve facts and decisions. No code. |
 | scout / context-builder | cloudflare-ai-gateway/claude-sonnet-5-5 | medium | Read-only paths, call boundaries, evidence and gaps. No full suites. |
 | oracle | cloudflare-ai-gateway/gpt-6.2-sol | high | Concrete technical cause, evidence and smallest repair proposal. No edits. |
-| debugger | cloudflare-ai-gateway/gpt-6.2-astra | high | Bounded reproduction and diagnosis. Route code to the owner's worker. |
+| debugger | cloudflare-ai-gateway/gpt-6.3-astra | high | Bounded reproduction and diagnosis. Route code to the owner's worker. |
 
 The launcher includes the selected complete role contract in the actual prompt and passes native `--model` and `--thinking`. Pi clamps effort to model capabilities; verify the effective setting in the native session. Do not change parent effort, invent fallbacks or restrict reviewer tools. Read-only roles are prompt contracts, not a sandbox.
 
