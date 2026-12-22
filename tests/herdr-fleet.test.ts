@@ -3,39 +3,31 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, writeFileSync, rmSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { makePi as harnessPi, makeCtx as harnessCtx } from "./harness.mjs";
-import { fleetRepo } from "./fleet-fixture.ts";
-import { git } from "./fixture.ts";
+import { checkoutFacts, fleetGit, gitKey, guardWorktreeRequests } from "./fleet-fixture.ts";
 import herdrFleet from "../extensions/herdr-fleet.ts";
 import { setAgentDir } from "./stubs/pi-coding-agent.mjs";
 
 const sourceAgentDir = new URL("../agent", import.meta.url).pathname;
 setAgentDir(sourceAgentDir);
 
-const testSource = fleetRepo().source;
-function linkedTaskDir() {
-  const { dir, source } = fleetRepo();
-  const cwd = join(dir, "task");
-  git(source, "worktree", "add", "-q", "-b", "task", cwd);
-  assert.equal(git(cwd, "rev-parse", "--show-toplevel"), cwd);
-  return cwd;
-}
+// Git answers come from plain-directory checkout facts; the isolation suite owns real Git.
+const testSource = checkoutFacts().source;
+const linkedTaskDir = () => checkoutFacts().linked("task");
 const makeCtx = (options = {}) => harnessCtx({ cwd: testSource, sessionFile: join(testSource, "parent-session.jsonl"), ...options });
 function makePi(options: { execImpl?: (cmd: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }> } = {}) {
   let childId = "";
-  return harnessPi({ ...options, execImpl: async (cmd: string, args: string[]) => {
-    if (cmd === "git") {
-      const result = spawnSync(cmd, args, { encoding: "utf8" });
-      return { code: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
-    }
+  const pi = harnessPi({ ...options, execImpl: async (cmd: string, args: string[]) => {
+    if (cmd === "git") return fleetGit(args);
     if (args[1] === "start") childId = args[args.indexOf("--session-id") + 1];
     if (args[0] === "agent" && args[1] === "get") return {
       code: 0, stdout: JSON.stringify({ result: { agent: { agent_session: { kind: "id", value: childId } } } }), stderr: "",
     };
     return options.execImpl?.(cmd, args) ?? { code: 0, stdout: "", stderr: "" };
   } });
+  guardWorktreeRequests(pi);
+  return pi;
 }
 
 // These existing cases own herdr topology/profile/task transport. The isolation
@@ -53,7 +45,7 @@ function calls(pi: ReturnType<typeof makePi>) {
 
 // Table rows have no real panes; reset only their fixture admission state.
 function clearFixtureClaim(cwd: string) {
-  const path = join(git(cwd, "rev-parse", "--absolute-git-dir"), "pawprint-writer.json");
+  const path = join(gitKey(cwd), "pawprint-writer.json");
   if (existsSync(path)) unlinkSync(path);
 }
 const comparableTransport = (rows: string[][]) => rows.map((row) => row[1] === "tab" ? row.map((value, index) => index === 6 ? "<fresh-worktree>" : value) : row);
@@ -614,8 +606,9 @@ test("launch_agent preserves uncertain start/delivery errors without retry or cl
 });
 
 test("explicit cwd is relative to the effective directory; unavailable change_dir owner fails closed", async () => {
-  const directory = realpathSync.native(linkedTaskDir());
-  git(directory, "worktree", "add", "-q", "-b", "nested", join(directory, "worktree"));
+  const facts = checkoutFacts();
+  const directory = realpathSync.native(facts.linked("task"));
+  facts.linked("task/worktree");
   try {
     for (const human of [true, false]) {
       const pi = makePi({ execImpl: delegateExec([ME]) });

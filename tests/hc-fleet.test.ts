@@ -1,14 +1,11 @@
 // herdr-fleet.ts on a herdr-core (hc) host: one host per run, Pi's own process title as the live session proof.
-import { after, test } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
 import herdrFleet from "../extensions/herdr-fleet.ts";
 import { makeCtx, makePi } from "./harness.mjs";
-import { fleetRepo } from "./fleet-fixture.ts";
-import { git, mktmp } from "./fixture.ts";
+import { checkoutFacts, fleetGit, fleetTmp, plainDir } from "./fleet-fixture.ts";
 import { setAgentDir } from "./stubs/pi-coding-agent.mjs";
 
 setAgentDir(new URL("../agent", import.meta.url).pathname);
@@ -41,19 +38,16 @@ function hcParent(cwd: string, sessionId = "hc-owner", options: {
   // The caller runs under its terminal's shell (hc's `+`): that shell is the foreground and `ps` answers this process table.
   shell?: { pid: number; ps: { code: number; stdout: string } };
 } = {}) {
-  const sessionFile = join(mktmp("hc-parent"), `2026-01-01T00-00-00-000Z_${sessionId}.jsonl`);
+  const sessionFile = join(fleetTmp("hc-parent"), `2026-01-01T00-00-00-000Z_${sessionId}.jsonl`);
   writeFileSync(sessionFile, JSON.stringify({ type: "session", id: sessionId, cwd }) + "\n");
-  const children = mktmp("hc-children");
+  const children = fleetTmp("hc-children");
   const terminals: Terminal[] = [{
     address: "t1", name: "parent", cwd, state: "live", parent: null, pid: options.shell?.pid ?? process.pid, status: { app: "pi", state: "working" },
     foreground: options.shell ? { pid: options.shell.pid, cwd, name: "fish", argv: ["fish"] } : { pid: process.pid, cwd, argv: ["pi"] },
   }];
   const outbox: OutboxRequest[] = [];
   const pi = makePi({ execImpl: async (cmd: string, args: string[]) => {
-    if (cmd === "git") {
-      const r = spawnSync(cmd, args, { encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
-      return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr, killed: r.signal !== null };
-    }
+    if (cmd === "git") return fleetGit(args);
     if (cmd === "ps" && options.shell) {
       assert.deepEqual(args, ["-A", "-o", "pid=,ppid=,pgid=,tpgid="]);
       return { ...options.shell.ps, stderr: options.shell.ps.code ? "ps: unavailable" : "", killed: false };
@@ -104,15 +98,11 @@ function hcParent(cwd: string, sessionId = "hc-owner", options: {
   return { pi, ctx, terminals, outbox, launch, hcCalls, sessionFile, rosterReads: () => rosterReads };
 }
 
-function linked() {
-  const { dir, source } = fleetRepo();
-  const cwd = join(dir, "task");
-  git(source, "worktree", "add", "-q", "-b", "task", cwd);
-  return realpathSync.native(cwd);
-}
+// Git answers come from plain-directory checkout facts; the isolation suite owns real Git.
+const linked = () => realpathSync.native(checkoutFacts().linked("task"));
 
 test("hc: a leaf runs as the caller's child terminal and gets the brief once, after Pi reports its session", async () => {
-  const dir = realpathSync.native(mktmp("hc-scout"));
+  const dir = realpathSync.native(fleetTmp("hc-scout"));
   const parent = hcParent(dir);
   const result = await parent.launch({ role: "scout", cwd: dir });
   const record = parent.pi.state.entries.at(-1).data;
@@ -138,7 +128,7 @@ test("hc: a leaf runs as the caller's child terminal and gets the brief once, af
 });
 
 test("hc: both host tuples are ambiguous and refused before any host query", async () => {
-  const dir = realpathSync.native(mktmp("hc-ambiguous"));
+  const dir = realpathSync.native(fleetTmp("hc-ambiguous"));
   const parent = hcParent(dir);
   process.env.HERDR_ENV = "1";
   process.env.HERDR_PANE_ID = "wH:p1";
@@ -161,7 +151,7 @@ const wrapped = [process.pid, SHELL_PID, SHELL_PID, SHELL_PID];
 const shellRow = [SHELL_PID, 1, SHELL_PID, SHELL_PID];
 
 test("hc: a caller terminal whose foreground is another process is not this Pi's host", async () => {
-  const dir = realpathSync.native(mktmp("hc-unbound"));
+  const dir = realpathSync.native(fleetTmp("hc-unbound"));
   // This Pi runs under another process in another group, as a Pi bash-tool command would.
   const parent = hcParent(dir, "hc-owner", { shell: { pid: SHELL_PID, ps: table(shellRow, [process.pid, OTHER_PID, OTHER_PID, -1], [OTHER_PID, SHELL_PID, SHELL_PID, SHELL_PID]) } });
   await assert.rejects(parent.launch({ role: "scout", cwd: dir }), /not bound to this Pi process/);
@@ -191,7 +181,7 @@ test("hc: a shell-started binding without proof from the process table is refuse
     ["ps unavailable", { code: 1, stdout: "" }, /process table is unavailable: ps: unavailable/],
   ];
   for (const [name, ps, error] of cases) {
-    const dir = realpathSync.native(mktmp("hc-wrapped"));
+    const dir = realpathSync.native(fleetTmp("hc-wrapped"));
     const parent = hcParent(dir, "hc-owner", { shell: { pid: SHELL_PID, ps } });
     await assert.rejects(parent.launch({ role: "scout", cwd: dir }), error, name);
     assert.ok(!parent.hcCalls().some((call: string[]) => call[0] === "run"), name);
@@ -228,13 +218,13 @@ test("hc: a caller binding that changes after host resolution is refused before 
 
 test("hc: a child title for another session, or a non-root process, is uncertain and gets no task", async () => {
   for (const childTitle of [(_id: string, file: string) => `pi session=00000000-0000-4000-8000-000000000000 file=${file}`]) {
-    const dir = realpathSync.native(mktmp("hc-mismatch"));
+    const dir = realpathSync.native(fleetTmp("hc-mismatch"));
     const parent = hcParent(dir, "hc-owner", { childTitle });
     await assert.rejects(parent.launch({ role: "scout", cwd: dir }), /session identity is missing or mismatched[\s\S]*hc get t2/);
     assert.deepEqual(parent.outbox, []);
     assert.equal(parent.pi.state.entries.at(-1).data.phase, "uncertain");
   }
-  const dir = realpathSync.native(mktmp("hc-nonroot"));
+  const dir = realpathSync.native(fleetTmp("hc-nonroot"));
   const parent = hcParent(dir);
   const exec = parent.pi.execImpl;
   parent.pi.execImpl = async (cmd: string, args: string[]) => {
@@ -249,7 +239,7 @@ test("hc: a child title for another session, or a non-root process, is uncertain
 
 test("hc: a child that finishes or blocks before reporting gets no task", async () => {
   for (const [state, status, error] of [["finished", null, /is finished/], ["live", { app: "pi", state: "blocked" }, /blocked before reporting/]] as const) {
-    const dir = realpathSync.native(mktmp("hc-early"));
+    const dir = realpathSync.native(fleetTmp("hc-early"));
     const parent = hcParent(dir, "hc-owner", { childTitle: () => "pi" });
     const exec = parent.pi.execImpl;
     parent.pi.execImpl = async (cmd: string, args: string[]) => {
@@ -265,8 +255,7 @@ test("hc: a child that finishes or blocks before reporting gets no task", async 
 
 test("hc: records from another host or core are never observed live here, so they block their tree", async () => {
   for (const foreign of [{ paneId: "wH:p9" }, { paneId: "t9", host: "hc", hcCore: "core-b" }]) {
-    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "pawprint-hc-external-")));
-    after(() => rmSync(dir, { recursive: true, force: true }));
+    const dir = realpathSync.native(plainDir());
     const parent = hcParent(dir);
     parent.pi.appendEntry("fleet-launch", { ownerSessionId: "hc-owner", ownerSessionFile: realpathSync.native(parent.sessionFile), childSessionId: "old-child",
       launchId: "old-launch", name: "writer", role: "writer", phase: "prompted", sourceCwd: dir, cwd: dir, externalOnly: true, ...foreign });
@@ -289,7 +278,7 @@ test("hc: a Delivery Lead and its worker use the tree without Herdr workspace pl
 });
 
 test("hc: the parent keeps closure of every role; no brief tells a child to close its own terminal", async () => {
-  const dir = realpathSync.native(mktmp("hc-coordinator"));
+  const dir = realpathSync.native(plainDir(fleetTmp("hc-coordinator")));
   const parent = hcParent(dir);
   await parent.launch({ name: "plan", role: "coordinator", cwd: dir });
   const cwd = linked();
@@ -302,7 +291,7 @@ test("hc: the parent keeps closure of every role; no brief tells a child to clos
 });
 
 test("hc: /fleet lists this core's terminals, hides plain shells and marks only this caller's launches", async () => {
-  const dir = realpathSync.native(mktmp("hc-fleet"));
+  const dir = realpathSync.native(fleetTmp("hc-fleet"));
   const parent = hcParent(dir);
   await parent.launch({ role: "scout", cwd: dir });
   parent.terminals.push({ address: "t9", name: "shell", cwd: dir, state: "live", parent: null, pid: 9001, status: null,
@@ -313,7 +302,7 @@ test("hc: /fleet lists this core's terminals, hides plain shells and marks only 
 });
 
 test("hc: Pi reports its current session in its process title and clears it on shutdown", async () => {
-  const dir = realpathSync.native(mktmp("hc-title"));
+  const dir = realpathSync.native(fleetTmp("hc-title"));
   const pi = makePi();
   herdrFleet(pi);
   const sessionFile = join(dir, "2026-01-01T00-00-00-000Z_title-session.jsonl");
@@ -335,7 +324,7 @@ test("hc: Pi reports its current session in its process title and clears it on s
 });
 
 test("hc: /ws is a Herdr TUI command and is refused before planning", async () => {
-  const parent = hcParent(realpathSync.native(mktmp("hc-ws")));
+  const parent = hcParent(realpathSync.native(fleetTmp("hc-ws")));
   await parent.pi.commands.ws.handler("pawprint tidy the docs", parent.ctx);
   assert.match(parent.ctx.notes.at(-1).msg, /unavailable in a herdr-core terminal/);
   assert.deepEqual(parent.pi.execCalls, []);
@@ -344,18 +333,16 @@ test("hc: /ws is a Herdr TUI command and is refused before planning", async () =
 test("hc: a Coder or Delivery Lead without a linked cwd is refused before any Git, terminal or claim", async () => {
   const cwd = linked();
   const parent = hcParent(cwd);
-  const worktreesBefore = git(cwd, "worktree", "list", "--porcelain");
   await assert.rejects(parent.launch({ name: "impl", role: "coder" }), /On herdr-core a Coder needs an explicit linked task worktree cwd: one you created with configs\/hc-worktree\.ts[\s\S]*or a verified tree the human supplied[\s\S]*creates no Git worktree/);
   await assert.rejects(parent.launch({ name: "lead", role: "delivery-lead" }), /delivery-lead requires an explicit linked task worktree cwd: one you created with configs\/hc-worktree\.ts[\s\S]*or a verified tree the human supplied/);
   assert.deepEqual(parent.pi.execCalls, []);
-  assert.equal(git(cwd, "worktree", "list", "--porcelain"), worktreesBefore);
 });
 
 test("hc: shipped guidance keeps tree creation with the launching parent and every Git removal non-force with untracked files visible", () => {
   const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
   const sources = ["AGENTS.md", "README.md", "agent/AGENTS.md", "agent/configs/delegation.md", "agent/configs/managed-code-workflow.md",
     "agent/configs/delivery-lead.md", "agent/configs/session-role-coder.md", "agent/configs/session-role-coordinator.md", "extensions/herdr-fleet.ts"].map((path) => [path, read(path)] as const);
-  const guidelines = hcParent(realpathSync.native(mktmp("hc-guide"))).pi.tools.launch_agent.promptGuidelines.join("\n");
+  const guidelines = hcParent(realpathSync.native(fleetTmp("hc-guide"))).pi.tools.launch_agent.promptGuidelines.join("\n");
   for (const [path, text] of [...sources, ["launch_agent guidelines", guidelines] as const]) {
     assert.doesNotMatch(text, /owner supplies|its owner supplied|create no tree|agents create no worktree|no Git worktree authority|ask the owner for another linked task tree/i, path);
     // showUntrackedFiles=no would let a non-force removal delete untracked files.
@@ -388,8 +375,8 @@ test("hc: every live terminal occupies its tree, including a plain shell that ma
 });
 
 test("hc: delivery needs the child at the recorded cwd on the recorded core", async () => {
-  const dir = realpathSync.native(mktmp("hc-cwd"));
-  const elsewhere = realpathSync.native(mktmp("hc-elsewhere"));
+  const dir = realpathSync.native(fleetTmp("hc-cwd"));
+  const elsewhere = realpathSync.native(fleetTmp("hc-elsewhere"));
   const parent = hcParent(dir);
   const exec = parent.pi.execImpl;
   parent.pi.execImpl = async (cmd: string, args: string[]) => {
@@ -438,7 +425,7 @@ test("hc: review runs beside the settled retained author only while it is the re
     const file = terminal.foreground!.argv[0].split(" file=")[1];
     writeFileSync(file, JSON.stringify({ type: "session", id: worker.childSessionId, cwd }) + "\n");
     terminal.status = { app: "pi", state: "done" };
-    if (moved) terminal.foreground!.cwd = realpathSync.native(mktmp("hc-moved"));
+    if (moved) terminal.foreground!.cwd = realpathSync.native(fleetTmp("hc-moved"));
     const review = lead.launch({ name: "review", role: "reviewer", cwd });
     if (moved) await assert.rejects(review, /Another agent may still write|occupied/);
     else {
@@ -449,7 +436,7 @@ test("hc: review runs beside the settled retained author only while it is the re
 });
 
 test("hc: the task waits for the child to join Intercom, then goes once through the outbox", async () => {
-  const dir = realpathSync.native(mktmp("hc-join"));
+  const dir = realpathSync.native(fleetTmp("hc-join"));
   const parent = hcParent(dir, "hc-owner", { joinAfter: 2 });
   await parent.launch({ role: "scout", cwd: dir });
   assert.equal(parent.rosterReads(), 3);
@@ -459,7 +446,7 @@ test("hc: the task waits for the child to join Intercom, then goes once through 
 
 test("hc: missing or disconnected Intercom is a readiness failure: no task, no terminal input", async () => {
   for (const intercom of ["missing", "disconnected"] as const) {
-    const dir = realpathSync.native(mktmp(`hc-${intercom}`));
+    const dir = realpathSync.native(fleetTmp(`hc-${intercom}`));
     const parent = hcParent(dir, "hc-owner", { intercom });
     await assert.rejects(parent.launch({ role: "scout", cwd: dir }),
       intercom === "missing" ? /Intercom is not loaded in this Pi.*No task was sent/s : /Intercom is not connected to its broker.*No task was sent/s);
@@ -471,12 +458,12 @@ test("hc: missing or disconnected Intercom is a readiness failure: no task, no t
 });
 
 test("hc: an outbox refusal is reported as not sent; an outbox failure as unknown; neither is retried", async () => {
-  const dir = realpathSync.native(mktmp("hc-refused"));
+  const dir = realpathSync.native(fleetTmp("hc-refused"));
   const refused = hcParent(dir, "hc-owner", { outboxResult: { status: "blocked", code: "target_not_found", detail: "Session x is not currently connected." } });
   await assert.rejects(refused.launch({ role: "scout", cwd: dir }), /Intercom did not send the task: blocked target_not_found: Session x is not currently connected\./);
   assert.equal(refused.outbox.length, 1);
 
-  const other = realpathSync.native(mktmp("hc-failed"));
+  const other = realpathSync.native(fleetTmp("hc-failed"));
   const failed = hcParent(other, "hc-owner", { outboxResult: { status: "failed", code: "delivery_failed", detail: "Receiver did not confirm receipt within 5000ms" } });
   await assert.rejects(failed.launch({ role: "scout", cwd: other }), /Intercom reported failed delivery_failed: Receiver did not confirm receipt within 5000ms\. The task may have reached session [0-9a-f-]{36}; inspect it before any resend/);
   assert.equal(failed.outbox.length, 1);
@@ -496,7 +483,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 test("hc: cancelling during a stalled title read or roster read sends no task, now or later", async () => {
   for (const stage of ["title", "roster"] as const) {
-    const dir = realpathSync.native(mktmp(`hc-cancel-${stage}`));
+    const dir = realpathSync.native(fleetTmp(`hc-cancel-${stage}`));
     const stop = new AbortController();
     const parent = hcParent(dir, "hc-owner", stage === "roster" ? { roster: () => { stop.abort(); return new Promise(() => undefined); } } : {});
     if (stage === "title") stallOn(parent, (args) => args[0] === "get" && args[1] === "t2", () => setImmediate(() => stop.abort()));
@@ -509,7 +496,7 @@ test("hc: cancelling during a stalled title read or roster read sends no task, n
 });
 
 test("hc: a positive read that returns after the readiness limit sends no task", async (t) => {
-  const dir = realpathSync.native(mktmp("hc-late"));
+  const dir = realpathSync.native(fleetTmp("hc-late"));
   const now = Date.now.bind(Date);
   let skew = 0;
   t.mock.method(Date, "now", () => now() + skew);
@@ -519,7 +506,7 @@ test("hc: a positive read that returns after the readiness limit sends no task",
 });
 
 test("hc: cancellation that lands during the final identity read stops the send", async () => {
-  const dir = realpathSync.native(mktmp("hc-cancel-final"));
+  const dir = realpathSync.native(fleetTmp("hc-cancel-final"));
   const stop = new AbortController();
   const parent = hcParent(dir);
   const exec = parent.pi.execImpl;
@@ -534,7 +521,7 @@ test("hc: cancellation that lands during the final identity read stops the send"
 });
 
 test("hc: cancellation after the outbox send leaves delivery unknown, with no recall or retry", async () => {
-  const dir = realpathSync.native(mktmp("hc-cancel-after"));
+  const dir = realpathSync.native(fleetTmp("hc-cancel-after"));
   const stop = new AbortController();
   const parent = hcParent(dir, "hc-owner", { outboxResult: null });
   const launched = parent.launch({ role: "scout", cwd: dir }, stop.signal);
@@ -547,7 +534,7 @@ test("hc: cancellation after the outbox send leaves delivery unknown, with no re
 });
 
 test("hc: a trust change during launch keeps the terminal for the human and offers no task paste", async () => {
-  const dir = realpathSync.native(mktmp("hc-trust"));
+  const dir = realpathSync.native(fleetTmp("hc-trust"));
   const parent = hcParent(dir);
   const exec = parent.pi.execImpl;
   parent.pi.execImpl = async (cmd: string, args: string[]) => {
@@ -567,13 +554,13 @@ test("hc: the child joins the caller's current Intercom pool, as pi-intercom rea
   try {
     for (const [value, expected] of [["  work  ", ["PI_INTERCOM_SCOPE_ID", "PI_INTERCOM_SCOPE_ID=work"]], ["   ", ["PI_INTERCOM_SCOPE_ID"]]] as const) {
       process.env.PI_INTERCOM_SCOPE_ID = value; // /intercom-pool sets this in the running parent
-      const dir = realpathSync.native(mktmp("hc-pool"));
+      const dir = realpathSync.native(fleetTmp("hc-pool"));
       const parent = hcParent(dir);
       await parent.launch({ role: "scout", cwd: dir });
       assert.deepEqual(pool(parent.hcCalls().find((call: string[]) => call[0] === "run")), expected, `pool ${JSON.stringify(value)}`);
     }
     process.env.PI_INTERCOM_SCOPE_ID = "work\nother";
-    const dir = realpathSync.native(mktmp("hc-pool-bad"));
+    const dir = realpathSync.native(fleetTmp("hc-pool-bad"));
     const parent = hcParent(dir);
     await assert.rejects(parent.launch({ role: "scout", cwd: dir }), /Intercom pool name has control characters[\s\S]*No Git, terminal or claim was created/);
     assert.ok(!parent.hcCalls().some((call: string[]) => call[0] === "run"));
@@ -586,7 +573,7 @@ test("hc: an Intercom pool switch during launch stops before spawn, during the r
   const switchTo = (pool: string | undefined) => { if (pool === undefined) delete process.env.PI_INTERCOM_SCOPE_ID; else process.env.PI_INTERCOM_SCOPE_ID = pool; };
   try {
     // During admission: nothing is spawned.
-    const admission = hcParent(realpathSync.native(mktmp("hc-pool-admit")));
+    const admission = hcParent(realpathSync.native(fleetTmp("hc-pool-admit")));
     const exec = admission.pi.execImpl;
     admission.pi.execImpl = async (cmd: string, args: string[]) => {
       if (args[0] === "ls") switchTo("other");
@@ -598,7 +585,7 @@ test("hc: an Intercom pool switch during launch stops before spawn, during the r
 
     // While the roster is read: the spawned child stays, with no task.
     switchTo("work");
-    const roster = hcParent(realpathSync.native(mktmp("hc-pool-roster")), "hc-owner", { roster: async (read) => { switchTo(undefined); return read(); } });
+    const roster = hcParent(realpathSync.native(fleetTmp("hc-pool-roster")), "hc-owner", { roster: async (read) => { switchTo(undefined); return read(); } });
     await assert.rejects(roster.launch({ role: "scout", cwd: roster.ctx.cwd }), /switched Intercom pool from work to default during the launch\. A child launched here belongs to pool work\. No task was sent[\s\S]*terminal t2/);
     assert.deepEqual(roster.outbox, []);
     assert.equal(roster.terminals.length, 2);
@@ -606,7 +593,7 @@ test("hc: an Intercom pool switch during launch stops before spawn, during the r
 
     // During the final identity read, just before the send.
     switchTo(undefined);
-    const final = hcParent(realpathSync.native(mktmp("hc-pool-final")));
+    const final = hcParent(realpathSync.native(fleetTmp("hc-pool-final")));
     const finalExec = final.pi.execImpl;
     let childReads = 0;
     final.pi.execImpl = async (cmd: string, args: string[]) => {
