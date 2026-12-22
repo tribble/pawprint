@@ -12,11 +12,10 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdirSync, writeFileSync, readFileSync, existsSync, linkSync,
-  rmSync, chmodSync, readdirSync, lstatSync, readlinkSync, realpathSync, symlinkSync,
+  rmSync, chmodSync, readdirSync, lstatSync, realpathSync, symlinkSync,
 } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { createHash } from "node:crypto";
-import { fixtureFiles, fixtureRepo, git, mktmp, piPackageDir, setupAll } from "./fixture.ts";
+import { dirname, join } from "node:path";
+import { fixtureFiles, fixtureRepo, git, manifest, manifestDiff, mktmp, piPackageDir, setupAll } from "./fixture.ts";
 import { agentBrowserBin, reinstallCommand } from "../agent/extensions/agent-browser-cli.ts";
 
 const REPO = join(import.meta.dirname, "..");
@@ -35,23 +34,15 @@ function runSetup(args: string[]) {
 function spawnSetup(args: string[]) {  // for asserting on exit status + stderr
   return spawnSync("bash", [join(REPO, "setup.sh"), ...args], { encoding: "utf8", env: SETUP_ENV });
 }
-function manifest(dir: string): Map<string, string> {
-  const out = new Map<string, string>();
-  const walk = (d: string) => {
-    for (const e of readdirSync(d)) {
-      const p = join(d, e);
-      const st = lstatSync(p);
-      if (st.isDirectory()) walk(p);
-      else if (st.isSymbolicLink()) out.set(relative(dir, p), "link:" + readlinkSync(p));
-      else out.set(relative(dir, p), createHash("sha256").update(readFileSync(p)).digest("hex"));
-    }
-  };
-  walk(dir);
-  return out;
-}
-function manifestDiff(a: Map<string, string>, b: Map<string, string>): string[] {
-  const keys = new Set([...a.keys(), ...b.keys()]);
-  return [...keys].filter((k) => a.get(k) !== b.get(k)).sort();
+// Flow and guard cases need a few manifest files, not the inventory (test 1 applies every
+// file): the source copy keeps manifest order, so the browser binding still precedes settings.json.
+const FLOW_FILES = new Set(["AGENTS.md", "mcp.json", "extensions/agent-browser-cli.ts", "settings.json", "cloak.json"]);
+function flowFixture(): string {
+  const repo = fixtureFiles();
+  const m = JSON.parse(readFileSync(join(repo, "manifest.json"), "utf8"));
+  m.files = m.files.filter((f: string) => FLOW_FILES.has(f));
+  writeFileSync(join(repo, "manifest.json"), JSON.stringify(m));
+  return repo;
 }
 
 test("1. fresh target: plain live dir with every manifest file applied, no git anywhere, machinery never invoked", () => {
@@ -79,43 +70,6 @@ test("1. fresh target: plain live dir with every manifest file applied, no git a
   assert.equal(execFileSync("git", ["-C", repo, "branch", "--show-current"], { encoding: "utf8" }).trim(), "main", "the source checkout is never touched");
 });
 
-test("2. existing live with runtime state: applied around it, no backups, sentinels byte-identical; repeated run writes nothing", () => {
-  const repo = fixtureFiles();
-  const live = join(mktmp("w2"), "pi");
-  mkdirSync(join(live, "agent", "sessions"), { recursive: true });
-  const auth = JSON.stringify({ junk: "SECRET-DECOY" });
-  writeFileSync(join(live, "agent", "auth.json"), auth);
-  writeFileSync(join(live, "agent", "sessions", "x.jsonl"), "{}");
-  mkdirSync(join(live, "agent", "git", "x"), { recursive: true });
-  writeFileSync(join(live, "agent", "git", "x", "y"), "clone");
-  mkdirSync(join(live, "agent", "bin"));
-  writeFileSync(join(live, "agent", "bin", "fd"), "\xcf\xfa\xed\xfe not-a-real-binary");   // pi's managed binaries live here
-  const srcSettings = JSON.parse(readFileSync(join(PRINT, "settings.json"), "utf8"));
-  writeFileSync(join(live, "agent", "settings.json"), JSON.stringify({
-    ...srcSettings,
-    defaultModel: "live/other-model",       // managed: source wins
-    lastChangelogVersion: "999.0.0",        // runtime: survives
-    editorPaddingX: 9,                      // live-only: survives
-  }));
-  writeFileSync(join(live, "agent", "AGENTS.md"), "live drift\n"); // source-only: overwritten, no backup
-  const r = setupAll(repo, live);
-  assert.equal(r.status, 0, r.stderr + r.stdout);
-  assert.equal(readFileSync(join(live, "agent", "auth.json"), "utf8"), auth);
-  const settings = JSON.parse(readFileSync(join(live, "agent", "settings.json"), "utf8"));
-  assert.equal(settings.defaultModel, srcSettings.defaultModel);
-  assert.equal(settings.lastChangelogVersion, "999.0.0");
-  assert.equal(settings.editorPaddingX, 9);
-  assert.equal(readFileSync(join(live, "agent", "AGENTS.md"), "utf8"), readFileSync(join(PRINT, "AGENTS.md"), "utf8"));
-  assert.ok(!readdirSync(join(live, "agent")).some((f) => f.includes(".bak-pawprint-")), "apply makes no backups of live files");
-
-  const before = manifest(live);
-  const again = setupAll(repo, live);
-  assert.equal(again.status, 0, again.stderr + again.stdout);
-  assert.ok(!again.stdout.includes("imprinted:") && !again.stdout.includes("applied:"), "second run is a no-write");
-  assert.match(again.stdout, /^unchanged: .*settings\.json$/m);
-  assert.deepEqual(manifestDiff(before, manifest(live)), [], "byte-identical after a repeated run");
-});
-
 test("3. a git-linked live dir is refused (migrate metadata first), nothing written", () => {
   const repo = fixtureFiles();
   const live = join(mktmp("w3"), "pi");
@@ -132,7 +86,7 @@ test("3. a git-linked live dir is refused (migrate metadata first), nothing writ
 });
 
 test("3b. symlinks are refused, never followed — copy side and field-aware side", () => {
-  const repo = fixtureFiles();
+  const repo = flowFixture();
   {
     // a symlink where a source-only file belongs: do not write through it
     const live = join(mktmp("w3b"), "pi");
@@ -170,17 +124,18 @@ test("3b. symlinks are refused, never followed — copy side and field-aware sid
   }
 });
 
-test("4. malformed or non-object live JSON: refused, the file is never overwritten", () => {
-  const repo = fixtureFiles();
-  for (const [name, content] of [["settings.json", "{ not json"], ["mcp.json", "[1,2]"]] as const) {
-    const live = join(mktmp("w4"), "pi");
-    mkdirSync(join(live, "agent"), { recursive: true });
-    writeFileSync(join(live, "agent", name), content);
-    const r = spawnSync("bash", [join(repo, "setup.sh"), "--apply", "--target", join(live, "agent")], { encoding: "utf8", env: SETUP_ENV });
+test("4. malformed or non-object live JSON: refused, the file is never overwritten, later files never written", () => {
+  const repo = flowFixture();
+  // flow manifest order: AGENTS.md, mcp.json, extensions/agent-browser-cli.ts, settings.json, cloak.json
+  for (const [name, content, later] of [["mcp.json", "[1,2]", "settings.json"], ["settings.json", "{ not json", "cloak.json"]] as const) {
+    const live = join(mktmp("w4"), "pi", "agent");
+    mkdirSync(live, { recursive: true });
+    writeFileSync(join(live, name), content);
+    const r = spawnSync("bash", [join(repo, "setup.sh"), "--apply", "--target", live], { encoding: "utf8", env: SETUP_ENV });
     assert.equal(r.status, 1, name);
-    assert.match(r.stderr, /not valid JSON|not a JSON object/);
-    assert.match(r.stderr, /not touching it/);
-    assert.equal(readFileSync(join(live, "agent", name), "utf8"), content, "malformed file untouched");
+    assert.match(r.stderr, name === "mcp.json" ? /not a JSON object — not touching it/ : /not valid JSON — not touching it/);
+    assert.equal(readFileSync(join(live, name), "utf8"), content, "malformed file untouched");
+    assert.ok(!existsSync(join(live, later)), `${name} refusal stops the apply before ${later}`);
   }
 });
 
@@ -194,42 +149,6 @@ test("5. --dry-run on a fresh target writes nothing; --all needs an agent/ targe
   const bad = spawnSync("bash", [join(repo, "setup.sh"), "--all", "--config-only", "--target", join(live, "config")], { encoding: "utf8" });
   assert.equal(bad.status, 2);
   assert.match(bad.stderr, /must be an agent\/ dir/);
-});
-
-test("6. machinery installs from the LIVE settings.json: a package added to source is applied and installed on re-run", () => {
-  const repo = fixtureFiles();
-  const home = mktmp("w7home");
-  const live = join(home, ".pi");
-  const bin = mktmp("w7bin");
-  const trace = join(bin, "TRACE");
-  for (const tool of ["pi", "npm", "mise", "gh", "agent-browser"]) {   // every machinery tool records its argv
-    writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} \$*" >> "${trace}"\n`);
-    chmodSync(join(bin, tool), 0o755);
-  }
-  fakeCli(home, trace);
-  // PAWPRINT_PI_PKG: the PATH-stubbed `mise` must not break the settings writer's pi-package resolution
-  const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_ACCOUNT_ID: "x", CLOUDFLARE_GATEWAY_ID: "y", PAWPRINT_PI_PKG: piPackageDir() };
-  const run = () => spawnSync("bash", [join(repo, "setup.sh"), "--all"], { encoding: "utf8", env });
-  const installs = () => readFileSync(trace, "utf8").split("\n").filter((l) => l.startsWith("pi install ")).map((l) => l.split(" ")[2]);
-  const packages = (dir: string) => JSON.parse(readFileSync(join(dir, "agent", "settings.json"), "utf8")).packages
-    .map((p: string | { source: string }) => (typeof p === "string" ? p : p.source));
-
-  // an existing clone is NOT a skip reason: the native install reconciles pins
-  mkdirSync(join(live, "agent", "git", "github.com", "tribble", "pawprint"), { recursive: true });
-  let r = run();
-  assert.equal(r.status, 0, r.stderr + r.stdout);
-  assert.deepEqual(installs(), packages(live), "first run: every package from the live settings.json");
-  assert.ok(!r.stdout.includes("skip (present)"), "skip-if-clone-present is gone");
-
-  // deploy: the source checkout gains a package; re-run applies it, then installs it
-  const settings = JSON.parse(readFileSync(join(repo, "agent", "settings.json"), "utf8"));
-  settings.packages.push("npm:@example/deployed-later");
-  writeFileSync(join(repo, "agent", "settings.json"), JSON.stringify(settings, null, 2));
-  rmSync(trace);
-  r = run();
-  assert.equal(r.status, 0, r.stderr + r.stdout);
-  assert.ok(packages(live).includes("npm:@example/deployed-later"), "re-run applied the new package to live");
-  assert.ok(installs().includes("npm:@example/deployed-later"), "re-run installs what the applied live settings have");
 });
 
 test("11. --list: JSON catalog on stdout only, one entry per manifest file, every `does` filled", () => {
@@ -246,12 +165,16 @@ test("11. --list: JSON catalog on stdout only, one entry per manifest file, ever
 });
 
 test("11b. --list on a TTY: prints a table (path, P, does), not JSON", () => {
-  // `script` gives setup.sh a pseudo-TTY so [ -t 1 ] is true; col -b strips the
-  // ^D/backspace/CR artifacts `script` emits. macOS-only (script/col syntax).
-  const r = spawnSync("bash", ["-c", `script -q /dev/null bash "${join(REPO, "setup.sh")}" --list 2>/dev/null | col -b`], { encoding: "utf8", env: SETUP_ENV });
-  if (r.status !== 0 || !r.stdout.trim()) return; // script/col unavailable — skip silently
+  // BSD `script` gives setup.sh a pseudo-TTY so [ -t 1 ] is true and exits with its child's
+  // status; pipefail keeps that status past col -b, which strips script's ^D/backspace/CR
+  // artifacts. With a piped stdin `script` prints nothing, hence </dev/null.
+  const tools = spawnSync("sh", ["-c", "command -v script && command -v col"], { encoding: "utf8" });
+  if (process.platform !== "darwin" || tools.status !== 0) return;   // the BSD script/col syntax is macOS-only
+  const r = spawnSync("bash", ["-c", `set -o pipefail; script -q /dev/null bash "${join(REPO, "setup.sh")}" --list </dev/null | col -b`], { encoding: "utf8", env: SETUP_ENV });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
   const lines = r.stdout.split("\n").filter((l) => l.trim());
-  assert.ok(lines[0]!.startsWith("path"), `table header, got: ${lines[0]!.trim()}`);
+  assert.ok(lines.length > 1, `a header and rows, got: ${JSON.stringify(r.stdout)}`);
+  assert.ok(lines[0]!.startsWith("path"), `table header, got: ${lines[0]?.trim()}`);
   assert.ok(r.stdout.includes("does"), "has the does column");
   assert.ok(r.stdout.includes("AGENTS.md"), "has a data row");
   assert.throws(() => JSON.parse(r.stdout), "TTY output is a table, not JSON");
@@ -433,7 +356,7 @@ test("5b. --all --dry-run needs no pi/mise/npm installation and writes nothing",
 });
 
 test("6b. fresh-machine --all bootstraps the runtime BEFORE the settings apply (no PAWPRINT_PI_PKG, mise cannot resolve)", () => {
-  const repo = fixtureFiles();
+  const repo = flowFixture();
   const home = mktmp("w6b-home");
   const live = join(home, ".pi");
   mkdirSync(join(live, "agent"), { recursive: true });
@@ -482,6 +405,11 @@ exit 0
   const settings = JSON.parse(readFileSync(join(live, "agent", "settings.json"), "utf8"));
   const srcPackages = JSON.parse(readFileSync(join(repo, "agent", "settings.json"), "utf8")).packages;
   assert.deepEqual(settings.packages, srcPackages, "settings applied — resolved the bootstrapped package without PAWPRINT_PI_PKG or mise");
+  assert.deepEqual(
+    lines.filter((l) => l.startsWith("pi install ")),
+    srcPackages.map((p: string | { source: string }) => `pi install ${typeof p === "string" ? p : p.source} --no-approve`),
+    "--all installs every applied source, in declared order, into the preexisting clone",
+  );
   assert.equal(readFileSync(join(live, "agent", "auth.json"), "utf8"), "LIVE-AUTH\n");
 });
 
@@ -577,10 +505,17 @@ function pkgStubHome(piStub: string) {
 }
 
 test("6c. --apply on the default live target: native install of every APPLIED package, after the merge", () => {
-  const repo = fixtureFiles();
+  const repo = flowFixture();
+  // the source gained a package since this target's last apply: it must be applied, then installed
+  const added = "npm:@example/deployed-later";
+  const src = JSON.parse(readFileSync(join(repo, "agent", "settings.json"), "utf8"));
+  src.packages.push(added);
+  writeFileSync(join(repo, "agent", "settings.json"), JSON.stringify(src, null, 2));
   const { live, trace, env } = pkgStubHome('#!/bin/sh\necho "pi dir=$PI_CODING_AGENT_DIR :: $*" >> "$TRACE"\n');
   mkdirSync(live, { recursive: true });
   writeFileSync(join(live, "auth.json"), "LIVE-AUTH\n");
+  // an existing clone is NOT a skip reason: the native install reconciles pins
+  mkdirSync(join(live, "git", "github.com", "tribble", "pawprint"), { recursive: true });
   // a live config pi ran against: runtime stamp + a package the source does not declare
   writeFileSync(join(live, "settings.json"), JSON.stringify({
     defaultModel: "live/other-model",
@@ -589,6 +524,7 @@ test("6c. --apply on the default live target: native install of every APPLIED pa
   }));
   const r = spawnSync("bash", [join(repo, "setup.sh"), "--apply"], { encoding: "utf8", env });
   assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.ok(r.stdout.includes(`installed:    ${AB_VERSION} (${agentBrowserBin(live)})`), "the pinned CLI answered its exact version");
   for (const helper of ["pr-note", "pr-steer"]) {
     const installed = join(env.HOME, ".local", "bin", helper);
     assert.deepEqual(readFileSync(installed), readFileSync(join(REPO, "scripts", helper)));
@@ -598,7 +534,7 @@ test("6c. --apply on the default live target: native install of every APPLIED pa
 
   // the applied settings carry the source's list with object-form filters intact
   const applied = JSON.parse(readFileSync(join(live, "settings.json"), "utf8"));
-  assert.deepEqual(applied.packages, srcPackageEntries, "applied list == source list, filters preserved");
+  assert.deepEqual(applied.packages, [...srcPackageEntries, added], "applied list == source list, filters preserved");
   assert.equal(applied.lastChangelogVersion, "999.0.0", "runtime sentinel survives");
   assert.equal(readFileSync(join(live, "auth.json"), "utf8"), "LIVE-AUTH\n");
 
@@ -608,7 +544,7 @@ test("6c. --apply on the default live target: native install of every APPLIED pa
   const installs = lines.filter((l) => l.startsWith("pi "));
   assert.deepEqual(
     installs.map((l) => l.replace(/^pi dir=\S+ :: install /, "").replace(/ --no-approve$/, "")),
-    srcPackageSources,
+    [...srcPackageSources, added],
     "every applied source installed, in declared order",
   );
   for (const l of installs) {
@@ -622,7 +558,7 @@ test("6c. --apply on the default live target: native install of every APPLIED pa
 });
 
 test("6d. a failed package install: nonzero, config stays applied, failed source + concrete retry named, later sources never attempted", () => {
-  const repo = fixtureFiles();
+  const repo = flowFixture();
   const { live, trace, env } = pkgStubHome('#!/bin/sh\necho "pi $*" >> "$TRACE"\ncase "$*" in *pi-stash*) exit 1;; esac\n');
   const failedSrc = srcPackageSources.find((s) => s.includes("pi-stash"));
   assert.ok(failedSrc, "fixture source list has pi-stash");
@@ -643,7 +579,7 @@ test("6d. a failed package install: nonzero, config stays applied, failed source
 });
 
 test("6e. package installs skip truthfully: --config-only, --dry-run, non-default target", () => {
-  const repo = fixtureFiles();
+  const repo = flowFixture();
   for (const extra of [["--apply", "--config-only"], ["--all", "--dry-run"]]) {
     const { trace, env } = pkgStubHome('#!/bin/sh\necho "pi $*" >> "$TRACE"\n');
     const r = spawnSync("bash", [join(repo, "setup.sh"), ...extra], { encoding: "utf8", env });
@@ -665,7 +601,7 @@ test("6e. package installs skip truthfully: --config-only, --dry-run, non-defaul
 
 test("PR helper installation refuses symlink and hardlink destinations without altering their referents", () => {
   for (const kind of ["symlink", "hardlink"]) {
-    const repo = fixtureFiles();
+    const repo = flowFixture();
     const { env } = pkgStubHome("#!/bin/sh\nexit 0\n");
     const bin = join(env.HOME, ".local/bin");
     mkdirSync(bin, { recursive: true });
@@ -681,12 +617,7 @@ test("PR helper installation refuses symlink and hardlink destinations without a
 });
 
 test("6h. after the package installs, setup requires the pinned CLI's exit 0 AND exact version, else stops with the reinstall retry", () => {
-  const repo = fixtureFiles();
-  const ok = pkgStubHome('#!/bin/sh\necho "pi $*" >> "$TRACE"\n');
-  const bin = agentBrowserBin(ok.live);
-  const good = spawnSync("bash", [join(repo, "setup.sh"), "--apply"], { encoding: "utf8", env: ok.env });
-  assert.equal(good.status, 0, good.stderr + good.stdout);
-  assert.ok(good.stdout.includes(`installed:    ${AB_VERSION} (${bin})`), good.stdout);
+  const repo = flowFixture();
   for (const [what, prepare] of [
     ["missing (npm skipped the optional package)", (home: string) => rmSync(agentBrowserBin(join(home, ".pi", "agent")))],
     ["another version", (home: string, trace: string) => fakeCli(home, trace, "agent-browser 0.44.0")],
@@ -716,25 +647,28 @@ case "$1 $2" in
     mkdir -p "$(dirname "$PI_CODING_AGENT_DIR/${rel}")"; printf '#!/bin/sh\\necho "${AB_VERSION}"\\n' > "$PI_CODING_AGENT_DIR/${rel}"; chmod 755 "$PI_CODING_AGENT_DIR/${rel}"; fi;;
 esac
 `;
+  const repo = flowFixture();
+  const { trace, env } = pkgStubHome(stub);
+  const home = join(mktmp("w6i-home"), "h\\o'me");   // the intended target's path holds a literal backslash
+  const live = join(home, ".pi", "agent");
+  mkdirSync(live, { recursive: true });
+  const sentinel = join(mktmp("w6i-other"), "agent");
+  mkdirSync(sentinel, { recursive: true });
+  writeFileSync(join(sentinel, "settings.json"), "SENTINEL\n");
+  const cwd = mktmp("w6i-cwd");   // the retry runs from here, next to a read-back decoy setup.sh
+  writeFileSync(join(cwd, "setup.sh"), '#!/bin/sh\necho "decoy $*" > "$(dirname "$0")/DECOY-RAN"\n');
+  chmodSync(join(cwd, "setup.sh"), 0o755);
+  const [sentinelBefore, cwdBefore] = [manifest(sentinel), manifest(cwd)];
+  const other = { ...env, HOME: home, PAWPRINT_TARGET: sentinel, PI_CODING_AGENT_DIR: sentinel };
+  // relative invocation, with bash's xpg_echo on (echo would expand the retry's backslashes)
+  const first = spawnSync("bash", ["-O", "xpg_echo", "./setup.sh", "--apply", "--target", live], { encoding: "utf8", env: other, cwd: repo });
+  assert.equal(first.status, 1, first.stdout + first.stderr);
+  const retry = /^retry: (.*?) {3}# /m.exec(first.stderr)?.[1];
+  assert.equal(retry, reinstallCommand(live, [join(repo, "setup.sh"), "--apply", "--target", live]), first.stderr);
   for (const shell of ["bash", ...(fish ? [fish] : [])]) {
-    const repo = fixtureFiles();
-    const { trace, env } = pkgStubHome(stub);
-    const home = join(mktmp("w6i-home"), "h\\o'me");   // the intended target's path holds a literal backslash
-    const live = join(home, ".pi", "agent");
-    mkdirSync(live, { recursive: true });
-    const sentinel = join(mktmp("w6i-other"), "agent");
-    mkdirSync(sentinel, { recursive: true });
-    writeFileSync(join(sentinel, "settings.json"), "SENTINEL\n");
-    const cwd = mktmp("w6i-cwd");   // the retry runs from here, next to a read-back decoy setup.sh
-    writeFileSync(join(cwd, "setup.sh"), '#!/bin/sh\necho "decoy $*" > "$(dirname "$0")/DECOY-RAN"\n');
-    chmodSync(join(cwd, "setup.sh"), 0o755);
-    const [sentinelBefore, cwdBefore] = [manifest(sentinel), manifest(cwd)];
-    const other = { ...env, HOME: home, PAWPRINT_TARGET: sentinel, PI_CODING_AGENT_DIR: sentinel };
-    // relative invocation, with bash's xpg_echo on (echo would expand the retry's backslashes)
-    const first = spawnSync("bash", ["-O", "xpg_echo", "./setup.sh", "--apply", "--target", live], { encoding: "utf8", env: other, cwd: repo });
-    assert.equal(first.status, 1, first.stdout + first.stderr);
-    const retry = /^retry: (.*?) {3}# /m.exec(first.stderr)?.[1];
-    assert.equal(retry, reinstallCommand(live, [join(repo, "setup.sh"), "--apply", "--target", live]), first.stderr);
+    // back to the state the failed run left: config applied, no CLI, no removal yet
+    rmSync(agentBrowserBin(live), { force: true });
+    rmSync(join(live, ".removed"), { force: true });
     writeFileSync(trace, "");
     const r = spawnSync(shell, [...(shell === "bash" ? [] : ["--no-config"]), "-c", retry!], { encoding: "utf8", env: other, cwd });
     assert.equal(r.status, 0, `${shell}: ${retry}\n${r.stdout}${r.stderr}`);
@@ -747,7 +681,7 @@ esac
 });
 
 test("6f. --all package failure: the printed retry preserves --all; following it runs the remaining machinery, no false completion", () => {
-  const repo = fixtureFiles();
+  const repo = flowFixture();
   // pi fails on pi-stash exactly once (marker file): the retry succeeds
   const { trace, env } = pkgStubHome(
     '#!/bin/sh\necho "pi $*" >> "$TRACE"\ncase "$*" in *pi-stash*) [ -f "${TRACE}.failed-once" ] || { touch "${TRACE}.failed-once"; exit 1; } ;; esac\n',
@@ -958,7 +892,7 @@ test("12h. newline-HOME with the live dir symlinked: identity error aborts — n
 });
 
 test("3i. a literal wildcard in --target is never glob-expanded against the checkout", () => {
-  const repo = fixtureFiles();
+  const repo = flowFixture();
   const scratch = mktmp("w3i");
   const literal = join(scratch, "a*"); // quoted argv: a directory literally named a*
   const r = spawnSync("bash", [join(repo, "setup.sh"), "--apply", "--target", join(literal, "agent")], { encoding: "utf8", env: SETUP_ENV });
@@ -990,7 +924,7 @@ test("3k. a newline in --target is refused at the door — never truncated to th
   // read -ra stops at the first newline: '<applied>/agent\nignored' used to
   // normalize to the applied live dir itself — applied to / validated as a
   // directory the caller never named.
-  const repo = fixtureFiles();
+  const repo = flowFixture();
   const scratch = mktmp("w3k");
   const live = join(scratch, "pi");
   const applied = setupAll(repo, live);
@@ -1025,7 +959,7 @@ test("3l. a relative target from a newline-containing cwd is refused — the com
   // 'agent' has no newline, so the raw-target refusal passes; normalize_dir
   // then prepends the caller's cwd ('<scratch>/prefix\nsuffix') and read
   // truncated the composed path to the wrong prefix.
-  const repo = fixtureFiles();
+  const repo = flowFixture();
   const scratch = mktmp("w3l");
   const wrongPrefix = join(scratch, "prefix"); // the truncation result: a fully applied live dir
   {
