@@ -193,8 +193,8 @@ test("native delivery owner launches sequential fresh code leaves in its admitte
     const { owner, cwd } = await deliveryOwner();
     herdrFleet(owner.pi);
     for (const [role, model, thinking] of [
-      ["worker", "cloudflare-ai-gateway/claude-opus-5-5", "high"],
-      ["fixer", "cloudflare-ai-gateway/claude-opus-5-5", "low"],
+      ["worker", "cloudflare-ai-gateway/claude-opus-5-6", "high"],
+      ["fixer", "cloudflare-ai-gateway/claude-opus-5-6", "low"],
       ["reviewer", "cloudflare-ai-gateway/gpt-6.2-sol", "xhigh"],
       ["reviewer-security", "cloudflare-ai-gateway/gpt-6.2-sol", "xhigh"],
     ]) {
@@ -259,7 +259,7 @@ test("review families select configured native models through both launch surfac
         for (const [reviewFamily, model] of [
           [undefined, "cloudflare-ai-gateway/gpt-6.2-sol"],
           ["openai", "cloudflare-ai-gateway/gpt-6.2-sol"],
-          ["anthropic", "cloudflare-ai-gateway/claude-opus-5-5"],
+          ["anthropic", "cloudflare-ai-gateway/claude-opus-5-6"],
         ]) {
           if (shortcut) {
             await owner.pi.commands.delegate.handler(
@@ -299,7 +299,7 @@ test("invalid review families and missing configured choices fail before native 
     herdrFleet(owner.pi);
     for (const role of ["reviewer", "reviewer-security", "worker"]) {
       for (const [reviewFamily, choices, error] of [
-        ["arbitrary/model", { anthropic: "cloudflare-ai-gateway/claude-opus-5-5" }, /reviewFamily must be/],
+        ["arbitrary/model", { anthropic: "cloudflare-ai-gateway/claude-opus-5-6" }, /reviewFamily must be/],
         ["anthropic", undefined, /reviewModels.*anthropic.*qualified/],
         ["anthropic", {}, /reviewModels.*anthropic.*qualified/],
         ["anthropic", { anthropic: "unqualified" }, /reviewModels.*anthropic.*qualified/],
@@ -423,10 +423,10 @@ test("configuration and non-code leaves use native profiles and their venue with
   const owner = fleetParent(cwd);
   herdrFleet(owner.pi);
   for (const [role, model, thinking] of [
-    ["fixer", "claude-opus-5-5", "low"],
+    ["fixer", "claude-opus-5-6", "low"],
     ["writer", "claude-fable-5-2", "medium"],
-    ["scout", "claude-sonnet-5-5", "medium"],
-    ["context-builder", "claude-sonnet-5-5", "medium"],
+    ["scout", "claude-sonnet-5-6", "medium"],
+    ["context-builder", "claude-sonnet-5-6", "medium"],
     ["oracle", "gpt-6.2-sol", "high"],
     ["debugger", "gpt-6.3-astra", "high"],
   ]) {
@@ -543,7 +543,7 @@ test("the same settled author survives each fresh review and receives correction
       await assert.rejects(() => launch(owner, { name: "review", role: "reviewer", reviewFamily: "openai", cwd }), /Task tree occupied by author;/);
     }
     assert.equal(owner.roster.at(-1), native);
-    const authors = owner.pi.execCalls.filter((call: string[]) => call[0] === "herdr" && call[2] === "start" && call.includes("cloudflare-ai-gateway/claude-opus-5-5") && call.includes("high"));
+    const authors = owner.pi.execCalls.filter((call: string[]) => call[0] === "herdr" && call[2] === "start" && call.includes("cloudflare-ai-gateway/claude-opus-5-6") && call.includes("high"));
     assert.equal(authors.length, 1, "corrections never launch a fresh author");
   } finally {
     process.env.HERDR_PANE_ID = "wT:p1";
