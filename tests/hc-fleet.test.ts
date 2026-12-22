@@ -38,19 +38,25 @@ function hcParent(cwd: string, sessionId = "hc-owner", options: {
   childTitle?: (id: string, file: string) => string; core?: string;
   intercom?: "loaded" | "missing" | "disconnected"; joinAfter?: number; outboxResult?: OutboxResult | null;
   roster?: (read: () => { id: string }[]) => Promise<{ id: string }[]>;
+  // The caller runs under its terminal's shell (hc's `+`): that shell is the foreground and `ps` answers this process table.
+  shell?: { pid: number; ps: { code: number; stdout: string } };
 } = {}) {
   const sessionFile = join(mktmp("hc-parent"), `2026-01-01T00-00-00-000Z_${sessionId}.jsonl`);
   writeFileSync(sessionFile, JSON.stringify({ type: "session", id: sessionId, cwd }) + "\n");
   const children = mktmp("hc-children");
   const terminals: Terminal[] = [{
-    address: "t1", name: "parent", cwd, state: "live", parent: null, pid: process.pid, status: { app: "pi", state: "working" },
-    foreground: { pid: process.pid, cwd, argv: ["pi"] },
+    address: "t1", name: "parent", cwd, state: "live", parent: null, pid: options.shell?.pid ?? process.pid, status: { app: "pi", state: "working" },
+    foreground: options.shell ? { pid: options.shell.pid, cwd, name: "fish", argv: ["fish"] } : { pid: process.pid, cwd, argv: ["pi"] },
   }];
   const outbox: OutboxRequest[] = [];
   const pi = makePi({ execImpl: async (cmd: string, args: string[]) => {
     if (cmd === "git") {
       const r = spawnSync(cmd, args, { encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } });
       return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr, killed: r.signal !== null };
+    }
+    if (cmd === "ps" && options.shell) {
+      assert.deepEqual(args, ["-A", "-o", "pid=,ppid=,pgid=,tpgid="]);
+      return { ...options.shell.ps, stderr: options.shell.ps.code ? "ps: unavailable" : "", killed: false };
     }
     assert.equal(cmd, "hc", `only the active host is queried: ${cmd} ${args.join(" ")}`);
     const ok = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: "", killed: false });
@@ -147,12 +153,77 @@ test("hc: both host tuples are ambiguous and refused before any host query", asy
   assert.deepEqual(parent.pi.execCalls, []);
 });
 
+// hc's `+` runs `fish -lic 'command pi; exec fish -li'`: fish stays the foreground group, and Pi is its child in that group.
+// Fake PIDs above this Pi and the fake child, so no fixture row can be this Pi or each other.
+const [SHELL_PID, OTHER_PID, PEER_PID, BACKGROUND_PGID, SWAP_PID] = [1, 2, 3, 4, 5].map((n) => Math.max(process.pid, CHILD_PID) + n);
+const table = (...rows: number[][]) => ({ code: 0, stdout: rows.map((row) => row.map((n) => String(n).padStart(6)).join(" ")).join("\n") + "\n" });
+const wrapped = [process.pid, SHELL_PID, SHELL_PID, SHELL_PID];
+const shellRow = [SHELL_PID, 1, SHELL_PID, SHELL_PID];
+
 test("hc: a caller terminal whose foreground is another process is not this Pi's host", async () => {
   const dir = realpathSync.native(mktmp("hc-unbound"));
-  const parent = hcParent(dir);
-  parent.terminals[0].foreground = { pid: process.pid + 1, cwd: dir, argv: ["herdr"] };
+  // This Pi runs under another process in another group, as a Pi bash-tool command would.
+  const parent = hcParent(dir, "hc-owner", { shell: { pid: SHELL_PID, ps: table(shellRow, [process.pid, OTHER_PID, OTHER_PID, -1], [OTHER_PID, SHELL_PID, SHELL_PID, SHELL_PID]) } });
   await assert.rejects(parent.launch({ role: "scout", cwd: dir }), /not bound to this Pi process/);
   assert.ok(!parent.hcCalls().some((call: string[]) => call[0] === "run"));
+});
+
+test("hc: a Pi its terminal's shell started in the shell's foreground group is that terminal's caller", async () => {
+  const cwd = linked();
+  // A Pi bash-tool command is detached into its own group: no claim on the terminal.
+  const shell = { pid: SHELL_PID, ps: table(shellRow, wrapped, [OTHER_PID, process.pid, OTHER_PID, -1]) };
+  const lead = hcParent(cwd, "hc-lead", { shell });
+  await lead.launch({ name: "implementation", role: "worker", cwd });
+  assert.equal(lead.pi.state.entries.at(-1).data.phase, "prompted", "the owner check finds this Pi's own session on its terminal, and skips it as an occupant");
+  assert.equal(lead.terminals[1].parent, "t1");
+  await lead.pi.commands.fleet.handler("", lead.ctx);
+  assert.match(lead.ctx.notes.at(-1).msg, /⚙ parent .*\[yours\]/, "the caller's own terminal is listed, not hidden as a plain shell");
+});
+
+test("hc: a shell-started binding without proof from the process table is refused before any terminal", async () => {
+  const cases: [string, { code: number; stdout: string }, RegExp][] = [
+    ["a Pi in another group of that shell", table(shellRow, [process.pid, SHELL_PID, process.pid, process.pid]), /not bound to this Pi process/],
+    ["a Pi whose group is in the background", table(shellRow, [process.pid, SHELL_PID, SHELL_PID, BACKGROUND_PGID]), /not bound to this Pi process/],
+    ["two children in the shell's foreground group", table(shellRow, wrapped, [PEER_PID, SHELL_PID, SHELL_PID, SHELL_PID]), /ambiguous/],
+    ["no row for this Pi", table(shellRow), /process table has no row for this Pi/],
+    ["a malformed table", { code: 0, stdout: `${process.pid} ${SHELL_PID} x ${SHELL_PID}\n` }, /process table is malformed/],
+    ["an empty table", { code: 0, stdout: "" }, /process table is malformed/],
+    ["ps unavailable", { code: 1, stdout: "" }, /process table is unavailable: ps: unavailable/],
+  ];
+  for (const [name, ps, error] of cases) {
+    const dir = realpathSync.native(mktmp("hc-wrapped"));
+    const parent = hcParent(dir, "hc-owner", { shell: { pid: SHELL_PID, ps } });
+    await assert.rejects(parent.launch({ role: "scout", cwd: dir }), error, name);
+    assert.ok(!parent.hcCalls().some((call: string[]) => call[0] === "run"), name);
+    await parent.pi.commands.fleet.handler("", parent.ctx);
+    assert.match(parent.ctx.notes.at(-1).msg, error, `${name}: /fleet`);
+  }
+});
+
+test("hc: a caller binding that changes after host resolution is refused before any terminal or skipped occupant", async () => {
+  // After resolveHost's reads, the caller terminal's foreground moves to another process, or the shell gains a second child in its group.
+  const changes: [string, (parent: ReturnType<typeof hcParent>, shell: { pid: number; ps: { code: number; stdout: string } }) => void, RegExp][] = [
+    ["direct foreground swap", (parent) => { parent.terminals[0].foreground!.pid = SWAP_PID; }, new RegExp(`no longer bound to this Pi process \\(foreground pid ${SWAP_PID}, bound ${process.pid}\\)`)],
+    ["wrapped foreground swap", (parent) => { parent.terminals[0].foreground!.pid = SWAP_PID; }, new RegExp(`no longer bound to this Pi process \\(foreground pid ${SWAP_PID}, bound ${SHELL_PID}\\)`)],
+    ["wrapped group ambiguity", (_parent, shell) => { shell.ps = table(shellRow, wrapped, [PEER_PID, SHELL_PID, SHELL_PID, SHELL_PID]); }, new RegExp(`ambiguous, 2 children of foreground process ${SHELL_PID} share its group \\(${process.pid}, ${PEER_PID}\\)`)],
+  ];
+  for (const [name, change, error] of changes) {
+    for (const role of ["delivery-lead", "worker"]) {
+      const cwd = linked();
+      const shell = { pid: SHELL_PID, ps: table(shellRow, wrapped) };
+      const parent = hcParent(cwd, "hc-lead", name.startsWith("direct") ? {} : { shell });
+      const exec = parent.pi.execImpl;
+      let resolved = false;
+      parent.pi.execImpl = async (cmd: string, args: string[]) => {
+        const result = await exec(cmd, args);
+        // resolveHost ends with `hc get t1` (direct) or its `ps` (wrapped); everything later reads the changed binding.
+        if (!resolved && (name.startsWith("direct") ? cmd === "hc" && args[0] === "get" : cmd === "ps")) { resolved = true; change(parent, shell); }
+        return result;
+      };
+      await assert.rejects(parent.launch({ name: "next", role, cwd }), error, `${name}: ${role}`);
+      assert.ok(!parent.hcCalls().some((call: string[]) => call[0] === "run"), `${name}: ${role}`);
+    }
+  }
 });
 
 test("hc: a child title for another session, or a non-root process, is uncertain and gets no task", async () => {
