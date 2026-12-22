@@ -88,19 +88,38 @@ function titleSession(argv0: unknown): FleetAgent["agent_session"] {
   return match[2] && basename(match[2]).endsWith(`_${match[1]}.jsonl`) ? { kind: "path", value: match[2] } : { kind: "id", value: match[1] };
 }
 
-type Host = { kind: "herdr"; self?: string } | { kind: "hc"; self: string; core: string; session: FleetAgent["agent_session"] };
+type Host = { kind: "herdr"; self?: string } | { kind: "hc"; self: string; core: string; foreground: number; session: FleetAgent["agent_session"] };
 
-// Herdr keeps its existing pane checks. On hc, this Pi must be its terminal's live foreground process.
+// This Pi is the foreground process, or the only child its shell started in the shell's own foreground group: hc's `+`
+// runs `fish -c 'command pi; exec fish -li'`, so fish stays the foreground. Bash-tool commands run detached in their own group.
+async function boundToForeground(pi: ExtensionAPI, terminal: string, foreground: number, signal?: AbortSignal): Promise<boolean> {
+  if (foreground === process.pid) return true;
+  signal?.throwIfAborted();
+  const r = await pi.exec("ps", ["-A", "-o", "pid=,ppid=,pgid=,tpgid="], { signal });
+  const unproven = `herdr-core terminal ${terminal}'s binding to this Pi is unknown`;
+  if (r.code !== 0) throw new Error(`${unproven}: the process table is unavailable: ${(r.stderr || r.stdout).trim()}`);
+  const rows = r.stdout.trim().split("\n").map((line) => line.trim().split(/\s+/).map((field) => /^-?\d+$/.test(field) ? Number(field) : NaN));
+  if (rows.some((row) => row.length !== 4 || !row.every(Number.isSafeInteger))) throw new Error(`${unproven}: the process table is malformed`);
+  const own = rows.filter(([pid]) => pid === process.pid);
+  if (own.length !== 1) throw new Error(`${unproven}: the process table has no row for this Pi ${process.pid}`);
+  if (own[0].slice(1).some((id) => id !== foreground)) return false;
+  const group = rows.filter(([, ppid, pgid]) => ppid === foreground && pgid === foreground);
+  if (group.length !== 1) throw new Error(`${unproven}: it is ambiguous, ${group.length} children of foreground process ${foreground} share its group (${group.map(([pid]) => pid).join(", ")})`);
+  return true;
+}
+
+// Herdr keeps its existing pane checks. On hc, this Pi must be bound to its terminal's live foreground process.
 async function resolveHost(pi: ExtensionAPI, ctx: ExtensionContext, signal?: AbortSignal): Promise<Host> {
   if (hostKind() === "herdr") return { kind: "herdr", self: process.env.HERDR_PANE_ID };
   const self = process.env.HC_TERMINAL_ID ?? "";
   const core = await hcCore(pi, signal);
   const terminal = await hcTerminal(pi, self, signal);
-  if (terminal.state !== "live" || terminal.foreground?.pid !== process.pid) {
-    throw new Error(`herdr-core terminal ${self} is not bound to this Pi process (foreground pid ${terminal.foreground?.pid ?? "unknown"}, this Pi ${process.pid}). Run Pi directly in its own hc terminal`);
+  const foreground = terminal.foreground?.pid;
+  if (terminal.state !== "live" || typeof foreground !== "number" || !Number.isSafeInteger(foreground) || foreground <= 1 || !await boundToForeground(pi, self, foreground, signal)) {
+    throw new Error(`herdr-core terminal ${self} is not bound to this Pi process (foreground pid ${foreground ?? "unknown"}, this Pi ${process.pid}). Run Pi in its own hc terminal, directly or as the only program its shell runs in the foreground`);
   }
   const file = nativeOwnerFile(ctx);
-  return { kind: "hc", self, core, session: file ? { kind: "path", value: file } : { kind: "id", value: ctx.sessionManager.getSessionId() } };
+  return { kind: "hc", self, core, foreground, session: file ? { kind: "path", value: file } : { kind: "id", value: ctx.sessionManager.getSessionId() } };
 }
 
 // A plain shell is hidden from /fleet only: it may be running a script, so it still occupies its directory.
@@ -110,7 +129,7 @@ function hcAgent(terminal: HcTerminal, host: Extract<Host, { kind: "hc" }>): Fle
   const fg = terminal.foreground;
   const live = terminal.state === "live" && typeof fg?.pid === "number";
   const self = terminal.address === host.self;
-  const agent_session = !live ? undefined : self ? (fg.pid === process.pid ? host.session : undefined) : titleSession(fg.argv?.[0]);
+  const agent_session = !live ? undefined : self ? (fg.pid === host.foreground ? host.session : undefined) : titleSession(fg.argv?.[0]);
   const shell = !terminal.status && !agent_session && fg?.pid !== undefined && fg.pid === terminal.pid && SHELLS.has(fg.name ?? "");
   return { name: terminal.name, pane_id: terminal.address, parent: terminal.parent ?? undefined, agent_status: terminal.status?.state ?? undefined,
     pid: fg?.pid, rootPid: terminal.pid, state: terminal.state, self, agent_session, shell, cwd: terminal.cwd, foreground_cwd: fg?.cwd };
@@ -393,7 +412,13 @@ async function agentList(pi: ExtensionAPI, host: Host, signal?: AbortSignal): Pr
   if (host.kind === "hc") {
     const list = await hc(pi, ["ls", "--json"], signal) as { terminals?: { address?: unknown }[] };
     if (!Array.isArray(list.terminals)) throw new Error("herdr-core terminal list is unavailable; state is unknown");
-    return Promise.all(list.terminals.map(async (t) => hcAgent(await hcTerminal(pi, String(t.address), signal), host)));
+    const agents = await Promise.all(list.terminals.map(async (t) => hcAgent(await hcTerminal(pi, String(t.address), signal), host)));
+    // resolveHost's proof may be stale: re-prove the binding on this inventory before its row gets a session or skips occupancy.
+    const self = agents.filter((agent) => agent.self);
+    if (self.length !== 1 || self[0].state !== "live" || self[0].pid !== host.foreground || !await boundToForeground(pi, host.self, host.foreground, signal)) {
+      throw new Error(`herdr-core terminal ${host.self} is no longer bound to this Pi process (foreground pid ${self.length === 1 ? self[0].pid ?? "unknown" : `${self.length} rows`}, bound ${host.foreground}); state is unknown`);
+    }
+    return agents;
   }
   const result = await herdr(pi, ["agent", "list"], signal) as { agents?: FleetAgent[] };
   if (!Array.isArray(result.agents)) throw new Error("Native agent list is unavailable; state is unknown");
