@@ -1,15 +1,12 @@
-// models.json gateway contract: the local Opus 5.5 workaround. Pi's bundled
-// cloudflare-ai-gateway catalog ships id `claude-opus-5.5`, which the gateway
-// 404s (it wants `claude-opus-5-5`); models.json cannot rename a catalog id
-// (ModelOverrideSchema has no `id`), so a custom model carries the correct
-// request id on the same Anthropic-through-Cloudflare route — and no
-// fallback, so a smoke probe can't silently pass on another model. Durable checks
+// Model selection contract: models.json composes clean, defines the current
+// Opus/Sonnet itself (Pi's bundled catalog lacks them until a catalog refresh),
+// and settings and role config name only those. Durable checks
 // only: config content, composed by the REAL local Pi SDK
 // (ModelRuntime over ModelConfig.load — schema-validating, credential-blind,
 // no network) in a clean subprocess, because this suite's loader stubs
 // `typebox` and the real parser needs the real one. Nothing here reads git
-// HEAD or live state; authPath is a scratch file in gitignored .artifacts
-// (the runtime writes an empty `{}` store there; it never sees real credentials).
+// HEAD or live state; authPath and modelsStorePath are scratch files in gitignored
+// .artifacts (empty stores: no credentials, no refreshed catalog cache).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -21,12 +18,13 @@ import { REPO, piPackageDir } from "./fixture.ts";
 const AGENT = join(REPO, "agent");
 const readJson = (rel: string) => JSON.parse(readFileSync(join(AGENT, rel), "utf8"));
 
-const QUALIFIED = "cloudflare-ai-gateway/claude-opus-5-5";
-const BROKEN = "cloudflare-ai-gateway/claude-opus-5.5";
+const OPUS = "cloudflare-ai-gateway/claude-opus-5-6";
+const SONNET = "cloudflare-ai-gateway/claude-sonnet-5-6";
 
 type ComposedModel = {
   id: string;
   provider: string;
+  name?: string;
   api?: string;
   baseUrl?: string;
   reasoning?: boolean;
@@ -34,21 +32,25 @@ type ComposedModel = {
   cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
   contextWindow?: number;
   maxTokens?: number;
-  compat?: { allowedFallbackModels?: unknown[] };
-  thinkingLevelMap?: Record<string, string | null>;
+  inputLimits?: unknown;
+  compat?: Record<string, unknown> & { allowedFallbackModels?: unknown[] };
+  levels: string[];
 };
 type Composed = { configError?: string; models: ComposedModel[] };
 function compose(): Composed {
   const script = `
     const base = ${JSON.stringify(pathToFileURL(join(piPackageDir(), "dist/core/")).href)};
     const { ModelRuntime } = await import(base + "model-runtime.js");
+    const { getSupportedThinkingLevels } = await import(${JSON.stringify(pathToFileURL(join(REPO, "node_modules/@earendil-works/pi-ai/dist/models.js")).href)});
     const rt = await ModelRuntime.create({
       authPath: ${JSON.stringify(join(REPO, ".artifacts/nonexistent-auth.json"))},
       modelsPath: ${JSON.stringify(join(AGENT, "models.json"))},
+      modelsStorePath: ${JSON.stringify(join(REPO, ".artifacts/nonexistent-models-store.json"))},
       allowModelNetwork: false,
       refreshOnCreate: false,
     });
-    console.log(JSON.stringify({ configError: rt.getError?.(), models: rt.getModels() }));
+    const models = rt.getModels().map((m) => ({ ...m, levels: getSupportedThinkingLevels(m) }));
+    console.log(JSON.stringify({ configError: rt.getError?.(), models }));
   `;
   return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" }).trim());
 }
@@ -68,29 +70,48 @@ test("models.json: parses and composes clean through pi's real runtime", () => {
   }
 });
 
-test("models.json: claude-opus-5-5 composes on the same gateway anthropic route as claude-opus-5, native Opus 5.5 metadata", () => {
-  const { models } = compose();
-  const gateway = models.filter((m) => m.provider === "cloudflare-ai-gateway");
-  const opus5 = gateway.find((m) => m.id === "claude-opus-5");
-  const opus55 = gateway.find((m) => m.id === "claude-opus-5-5");
-  assert.ok(opus5, "old Opus 5 preserved");
-  assert.ok(opus55, "claude-opus-5-5 composed");
-  assert.equal(opus55.baseUrl, opus5.baseUrl, "same Anthropic-through-Cloudflare route");
-  assert.equal(opus55.api, "anthropic-messages");
-  assert.equal(opus55.reasoning, true);
-  assert.deepEqual(opus55.input, ["text", "image"]);
-  assert.deepEqual(opus55.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
-  assert.equal(opus55.contextWindow, 320000, "local 320k cap convention");
-  assert.equal(opus55.maxTokens, 128000);
-  assert.equal(opus55.compat?.allowedFallbackModels, undefined, "no fallback: the probe must exercise this exact route");
-  // pi-ai getSupportedThinkingLevels: only explicit null disables a level,
-  // so the full native map is required — a partial map would advertise
-  // off/minimal as supported.
-  assert.deepEqual(opus55.thinkingLevelMap, { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" }, "native thinking map");
+test("models.json: Opus/Sonnet 5.6 compose without a catalog cache on the Anthropic gateway route, 320k cap, full thinking", () => {
+  const gateway = compose().models.filter((m) => m.provider === "cloudflare-ai-gateway");
+  const route = gateway.find((m) => m.id === "claude-opus-5")?.baseUrl;
+  assert.match(route ?? "", /\/anthropic$/, "Anthropic-through-Cloudflare route reference");
+  for (const [id, cost] of [
+    ["claude-opus-5-6", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }],
+    ["claude-sonnet-5-6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }],
+  ] as const) {
+    const m = gateway.find((g) => g.id === id);
+    assert.ok(m, `${id} composed with no catalog cache`);
+    assert.equal(m.api, "anthropic-messages", `${id} api`);
+    assert.equal(m.baseUrl, route, `${id} same gateway route`);
+    assert.equal(m.reasoning, true);
+    assert.deepEqual(m.input, ["text", "image"]);
+    assert.deepEqual(m.cost, cost);
+    assert.equal(m.contextWindow, 320000, `${id} capped like its predecessor`);
+    assert.equal(m.maxTokens, 128000);
+    assert.deepEqual(m.inputLimits, { images: { resize: { maxWidth: 2000, maxHeight: 2000, maxBytes: 4718592, jpegQuality: 80 } } }, `${id} catalog image limits kept`);
+    assert.deepEqual(m.compat, { sendSessionAffinityHeaders: true, forceAdaptiveThinking: true, supportsTemperature: false }, `${id} gateway compat, no fallback`);
+    assert.deepEqual(m.levels, ["low", "medium", "high", "xhigh", "max"], `${id} thinking levels: worker high, reviewer xhigh`);
+  }
 });
 
-test("settings.json: scope selects the dashed qualified ID, never the dotted catalog one", () => {
+test("models.json: retired 5.5 local entries are gone", () => {
+  const provider = readJson("models.json").providers["cloudflare-ai-gateway"];
+  for (const id of ["claude-opus-5-5", "claude-sonnet-5-5"]) {
+    assert.equal(provider.modelOverrides[id], undefined, `${id} override removed`);
+    assert.ok(!provider.models.some((m: { id: string }) => m.id === id), `${id} local entry removed`);
+  }
+});
+
+test("settings.json: scope offers the current Opus/Sonnet and 6.3 Astra, none they replaced", () => {
   const enabled: string[] = readJson("settings.json").enabledModels;
-  assert.ok(enabled.includes(QUALIFIED), `${QUALIFIED} in enabledModels`);
-  assert.ok(!enabled.includes(BROKEN), `${BROKEN} gone from enabledModels`);
+  for (const id of [OPUS, SONNET, "cloudflare-ai-gateway/gpt-6.3-astra"]) assert.ok(enabled.includes(id), `${id} in enabledModels`);
+  const retired = enabled.filter((id) => /claude-(opus|sonnet)-/.test(id) && id !== OPUS && id !== SONNET);
+  assert.deepEqual(retired, [], "older Opus/Sonnet gone from enabledModels");
+  assert.ok(!enabled.includes("cloudflare-ai-gateway/gpt-6.2-astra"), "Astra 6.2 not in enabledModels");
+});
+
+test("session-roles.json: every Anthropic Opus/Sonnet role uses the current model", () => {
+  const roles = readJson("configs/session-roles.json") as Record<string, { model: string; reviewModels?: Record<string, string> }>;
+  const models = Object.values(roles).flatMap((r) => [r.model, ...Object.values(r.reviewModels ?? {})]);
+  const anthropic = [...new Set(models.filter((m) => /claude-(opus|sonnet)-/.test(m)))].sort();
+  assert.deepEqual(anthropic, [OPUS, SONNET]);
 });
