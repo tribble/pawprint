@@ -1,13 +1,13 @@
-import { after, mock, test } from "node:test";
+import { mock, test } from "node:test";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import herdrFleet from "../extensions/herdr-fleet.ts";
-import { fleetParent, fleetRepo } from "./fleet-fixture.ts";
-import { git, mktmp } from "./fixture.ts";
+import { checkoutFacts, fleetParent, fleetRepo, fleetTmp, gitKey, plainDir, realTmp } from "./fleet-fixture.ts";
+import { git } from "./fixture.ts";
 import { setAgentDir } from "./stubs/pi-coding-agent.mjs";
 
 setAgentDir(new URL("../agent", import.meta.url).pathname);
@@ -23,7 +23,12 @@ const launch = (parent: ReturnType<typeof fleetParent>, params: Record<string, u
   parent.pi.tools.launch_agent.execute("launch", { name: "lead", task, ...params }, undefined, undefined, parent.ctx);
 const release = (parent: ReturnType<typeof fleetParent>, cwd: string) =>
   parent.pi.tools.release_worktree.execute("release", { cwd }, undefined, undefined, parent.ctx);
+// Policy cases answer Git from plain-directory checkout facts; Git-backed fixtures remain for identity integrations.
 function linked() {
+  const repo = checkoutFacts();
+  return { ...repo, cwd: repo.linked() };
+}
+function gitLinked() {
   const fixture = fleetRepo();
   const cwd = join(fixture.dir, "existing");
   git(fixture.source, "worktree", "add", "-q", "-b", "existing", cwd);
@@ -32,12 +37,12 @@ function linked() {
 const paneMutations = (parent: ReturnType<typeof fleetParent>) => parent.pi.execCalls.filter((call: string[]) =>
   call[0] === "herdr" && (call[1] === "tab" || ["start", "prompt"].includes(call[2])));
 
-function managedParent(source: string, cwd: string, callerCwd = source) {
+function managedParent({ source, common }: { source: string; common: string }, cwd: string, callerCwd = source) {
   const parent = fleetParent(callerCwd);
   parent.workspaces.push({ workspace_id: "wT" }, {
     workspace_id: "wN",
     worktree: {
-      checkout_path: cwd, repo_key: git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+      checkout_path: cwd, repo_key: common,
       repo_root: source, repo_name: "source", is_linked_worktree: true,
     },
   });
@@ -45,8 +50,9 @@ function managedParent(source: string, cwd: string, callerCwd = source) {
 }
 
 async function deliveryOwner(nativeError = "", failedPhase = "prompt") {
-  const { source, cwd } = linked();
-  const parent = managedParent(source, cwd);
+  const repo = linked();
+  const { cwd } = repo;
+  const parent = managedParent(repo, cwd);
   if (nativeError) {
     const exec = parent.pi.execImpl;
     parent.pi.execImpl = async (cmd: string, args: string[]) => {
@@ -72,8 +78,9 @@ async function deliveryOwner(nativeError = "", failedPhase = "prompt") {
 }
 
 test("launch acknowledges one PTY submission without requiring observed task activity", async () => {
-  const { source, cwd } = linked();
-  const parent = managedParent(source, cwd);
+  const repo = linked();
+  const { cwd } = repo;
+  const parent = managedParent(repo, cwd);
   const exec = parent.pi.execImpl;
   parent.pi.execImpl = async (cmd: string, args: string[]) => {
     if (cmd === "herdr" && args[1] === "prompt") {
@@ -155,8 +162,9 @@ test("code-leaf admission follows current native identity, never the parent's la
 test("fresh post-prompt native identity is required even when the acknowledgement returns the old snapshot", async (t) => {
   for (const scenario of ["mismatch", "missing"]) {
     await t.test(scenario, async () => {
-      const { source, cwd } = linked();
-      const parent = managedParent(source, cwd);
+      const repo = linked();
+      const { cwd } = repo;
+      const parent = managedParent(repo, cwd);
       const exec = parent.pi.execImpl;
       let submitted = false;
       parent.pi.execImpl = async (cmd: string, args: string[]) => {
@@ -207,7 +215,7 @@ test("native delivery owner launches sequential fresh code leaves in its admitte
       owner.roster.length = 1;
     }
     assert.equal(owner.pi.execCalls.some((call: string[]) => call.includes("add") && call.includes("worktree")), false);
-    assert.equal(existsSync(join(git(cwd, "rev-parse", "--absolute-git-dir"), "pawprint-writer.json")), false);
+    assert.equal(existsSync(join(gitKey(cwd), "pawprint-writer.json")), false);
   } finally {
     process.env.HERDR_PANE_ID = "wT:p1";
   }
@@ -280,7 +288,7 @@ test("review families select configured native models through both launch surfac
 });
 
 test("invalid review families and missing configured choices fail before native mutation", async () => {
-  const directory = mktmp("review-config");
+  const directory = fleetTmp("review-config");
   mkdirSync(join(directory, "configs"));
   const sourceAgent = new URL("../agent", import.meta.url).pathname;
   const profiles = JSON.parse(readFileSync(join(sourceAgent, "configs/session-roles.json"), "utf8"));
@@ -361,10 +369,10 @@ test("code leaves refuse mismatched, occupied or uncertain admission before a se
 test("uncertain leaves keep unknown ownership global and scope only verified recorded trees", async (t) => {
   for (const scenario of ["same-tree", "unrelated-tree", "missing-key", "invalid-key", "mismatched-key", "mismatched-cwd", "missing-owner", "foreign-owner", "copied-file", "scout-without-key", "external-writer", "foreign-external-writer"]) {
     await t.test(scenario, async () => {
-      const { source, cwd, dir } = linked();
-      const other = join(dir, "other");
-      git(source, "worktree", "add", "-q", "-b", "other", other);
-      const external = externalDirectory();
+      const repo = linked();
+      const { source, cwd, dir } = repo;
+      const other = repo.linked("other");
+      const external = plainDir();
       const parent = fleetParent(source);
       herdrFleet(parent.pi);
       const exec = parent.pi.execImpl;
@@ -377,7 +385,7 @@ test("uncertain leaves keep unknown ownership global and scope only verified rec
       for (const entry of parent.pi.state.entries as { data: Record<string, unknown> }[]) {
         if (scenario === "missing-key") delete entry.data.worktreeKey;
         if (scenario === "invalid-key") entry.data.worktreeKey = "not-a-recorded-tree";
-        if (scenario === "mismatched-key") entry.data.worktreeKey = git(source, "rev-parse", "--absolute-git-dir");
+        if (scenario === "mismatched-key") entry.data.worktreeKey = gitKey(source);
         if (scenario === "mismatched-cwd") entry.data.cwd = other;
         if (scenario === "missing-owner") delete entry.data.ownerSessionFile;
         if (scenario.startsWith("foreign")) entry.data.ownerSessionId = "foreign-owner";
@@ -594,21 +602,21 @@ test("review beside a retained author refuses busy, unknown, mismatched, unowned
 
 const sessionFile = (agent: Record<string, unknown>) => (agent.agent_session as { value: string }).value;
 
-// Scratch under this checkout is inside a Git worktree; an external venue must not be.
+// Fleet scratch is outside every repository, so Git itself classifies this venue as external.
 function externalDirectory() {
-  const external = realpathSync.native(mkdtempSync(join(tmpdir(), "pawprint-external-")));
-  after(() => rmSync(external, { recursive: true, force: true }));
+  const external = realTmp("external");
   assert.throws(() => git(external, "rev-parse", "--is-inside-work-tree"));
   return external;
 }
 
+// Git's own classification of primary, linked, nested and broken-gitfile directories decides this venue.
 test("an explicit external-only writer uses an ordinary task directory, never a repository", async () => {
-  const { source, cwd } = linked();
+  const { source, cwd } = gitLinked();
   const external = externalDirectory();
-  const broken = mktmp("broken-gitfile");
+  const broken = realTmp("broken-gitfile");
   writeFileSync(join(broken, ".git"), `gitdir: ${join(broken, "missing")}\n`);
   mkdirSync(join(source, "nested"));
-  const parent = fleetParent(source);
+  const parent = fleetParent(source, undefined, "real");
   herdrFleet(parent.pi);
   const result = await launch(parent, { name: "notes", role: "writer", externalOnly: true, cwd: external });
   assert.equal(result.details.cwd, external);
@@ -644,8 +652,8 @@ test("an explicit external-only writer uses an ordinary task directory, never a 
 });
 
 test("fresh external review runs beside or after only the caller's own settled external-only writer", async () => {
-  const external = externalDirectory();
-  const { source } = fleetRepo();
+  const external = plainDir();
+  const { source } = checkoutFacts();
   const parent = fleetParent(source);
   herdrFleet(parent.pi);
   const writer = await launch(parent, { name: "notes", role: "writer", externalOnly: true, cwd: external });
@@ -686,7 +694,7 @@ test("fresh external review runs beside or after only the caller's own settled e
   const closed = await review();
   assert.equal(closed.details.retainedAuthor, undefined);
   parent.roster.length = 1;
-  const other = externalDirectory();
+  const other = plainDir();
   const unrelated = fleetParent(source, "unrelated-owner");
   herdrFleet(unrelated.pi);
   const before = paneMutations(parent).length + paneMutations(unrelated).length;
@@ -705,10 +713,9 @@ test("fresh external review runs beside or after only the caller's own settled e
 
 test("an external-only launch keeps a vanished tree's uncertain or live author blocking at the same path", async () => {
   for (const scenario of ["uncertain", "live-elsewhere"]) {
-    const { source, dir } = fleetRepo(join(externalDirectory(), "repo"));
-    const cwd = join(dir, "linked");
-    git(source, "worktree", "add", "-q", "-b", "linked", cwd);
-    const parent = fleetParent(source);
+    const repo = checkoutFacts();
+    const cwd = repo.linked("linked");
+    const parent = fleetParent(repo.source);
     herdrFleet(parent.pi);
     if (scenario === "uncertain") {
       const exec = parent.pi.execImpl;
@@ -720,9 +727,9 @@ test("an external-only launch keeps a vanished tree's uncertain or live author b
     } else {
       await launch(parent, { name: "author", role: "writer", cwd });
       // Still bound to its recorded session, now reporting another directory.
-      parent.roster[1].cwd = realpathSync.native(tmpdir());
+      parent.roster[1].cwd = plainDir();
     }
-    rmSync(join(cwd, ".git"));
+    plainDir(cwd);
     const before = paneMutations(parent).length;
     await assert.rejects(() => launch(parent, { name: "external", role: "writer", externalOnly: true, cwd }),
       scenario === "uncertain" ? /uncertain leaf launch/ : /Another agent may still write to this task tree: author/, scenario);
@@ -730,46 +737,15 @@ test("an external-only launch keeps a vanished tree's uncertain or live author b
   }
 });
 
-// Decision cases supply Git identity at pi.exec; paths, sessions and admission locks stay real.
 function identityLinked() {
-  const dir = mktmp("fleet-identity");
-  const source = join(dir, "source");
-  const cwd = join(dir, "existing");
-  const common = join(source, ".git");
-  const key = join(common, "worktrees", "existing");
-  for (const path of [source, cwd, key]) mkdirSync(path, { recursive: true });
-  const parent = fleetParent(source);
-  const exec = parent.pi.execImpl;
-  const identities: Record<string, { root: string; key: string; branch: string }> = {
-    [source]: { root: source, key: common, branch: "main" },
-    [cwd]: { root: cwd, key, branch: "existing" },
-  };
-  parent.pi.execImpl = (cmd: string, args: string[]) => {
-    if (cmd !== "git") return exec(cmd, args);
-    const identity = identities[realpathSync.native(args[1])];
-    assert.ok(identity, `unconfigured Git identity: ${args[1]}`);
-    const outputs: Record<string, string> = {
-      "rev-parse --is-inside-work-tree": "true",
-      "rev-parse --show-toplevel": identity.root,
-      "rev-parse --absolute-git-dir": identity.key,
-      "rev-parse --path-format=absolute --git-common-dir": common,
-      "branch --show-current": identity.branch,
-      "rev-parse --verify HEAD^{commit}": "0123456789abcdef0123456789abcdef01234567",
-    };
-    const stdout = outputs[args.slice(2).join(" ")];
-    assert.notEqual(stdout, undefined, `unconfigured Git response: ${args.join(" ")}`);
-    return Promise.resolve({ code: 0, stdout, stderr: "", killed: false });
-  };
-  parent.workspaces.push({ workspace_id: "wT" }, {
-    workspace_id: "wN",
-    worktree: { checkout_path: cwd, repo_key: common, repo_root: source, repo_name: "source", is_linked_worktree: true },
-  });
-  return { dir, source, cwd, key, common, parent };
+  const repo = linked();
+  return { ...repo, key: gitKey(repo.cwd), parent: managedParent(repo, repo.cwd) };
 }
 
 test("Delivery Lead uses the supplied native tree without a second worktree or persistent claim", async () => {
-  const { source, cwd } = linked();
-  const parent = managedParent(source, cwd);
+  const repo = linked();
+  const { source, cwd } = repo;
+  const parent = managedParent(repo, cwd);
   parent.roster.push({ name: "neighbor", pane_id: "wN:p9", workspace_id: "wN", cwd: source });
   herdrFleet(parent.pi);
   const result = await launch(parent, { role: "delivery-lead", cwd });
@@ -781,7 +757,7 @@ test("Delivery Lead uses the supplied native tree without a second worktree or p
   assert.equal(parent.pi.execCalls.some((call: string[]) => call[1] === "workspace" && call[2] !== "list"), false);
   assert.equal(result.details.cwd, cwd);
   assert.equal(result.details.claimPath, undefined);
-  const key = git(cwd, "rev-parse", "--absolute-git-dir");
+  const key = gitKey(cwd);
   assert.equal(existsSync(join(key, "pawprint-writer.json")), false);
   assert.equal(existsSync(join(key, "pawprint-writer.lock")), false);
   assert.equal(parent.pi.execCalls.some((call: string[]) => call.includes("add") && call.includes("worktree")), false);
@@ -873,13 +849,14 @@ test("managed destination refuses missing, ambiguous or inconsistent native iden
 });
 
 test("managed destination canonicalizes checkout and repository aliases without changing requested cwd", async () => {
-  const { source, cwd, dir } = linked();
+  const repo = linked();
+  const { common, cwd, dir } = repo;
   const alias = join(dir, "checkout-alias");
   const repoAlias = join(dir, "repo-alias");
   symlinkSync(cwd, alias);
-  symlinkSync(join(source, ".git"), repoAlias);
+  symlinkSync(common, repoAlias);
   mkdirSync(join(cwd, "nested"));
-  const parent = managedParent(source, alias);
+  const parent = managedParent(repo, alias);
   const metadata = parent.workspaces[1].worktree as Record<string, unknown>;
   metadata.repo_key = repoAlias;
   herdrFleet(parent.pi);
@@ -950,8 +927,9 @@ test("an uncertain same-tree launch blocks every writer role for its caller, wha
   // Non-code helpers and Coordinators record no Git-dir key; their recorded cwd still places them in the tree.
   for (const first of ["delivery-lead", "worker", "scout", "context-builder", "oracle", "debugger", "coordinator"]) {
     await t.test(first, async () => {
-      const { source, cwd } = linked();
-      const parent = managedParent(source, cwd, cwd);
+      const repo = linked();
+      const { cwd } = repo;
+      const parent = managedParent(repo, cwd, cwd);
       const exec = parent.pi.execImpl;
       parent.pi.execImpl = (cmd: string, args: string[]) => cmd === "herdr" && args[0] === "tab"
         ? Promise.resolve({ code: 0, stdout: '{"result":{}}', stderr: "", killed: false }) : exec(cmd, args);
@@ -968,7 +946,7 @@ test("an uncertain same-tree launch blocks every writer role for its caller, wha
       assert.deepEqual(admitted, [], `admitted after uncertain ${first}`);
       assert.equal(paneMutations(parent).length, before);
       // After manual settlement, a fresh human-directed session is not bound by another caller's records.
-      const fresh = managedParent(source, cwd, cwd);
+      const fresh = managedParent(repo, cwd, cwd);
       herdrFleet(fresh.pi);
       assert.equal((await launch(fresh, { role: "worker", cwd })).details.cwd, cwd);
     });
@@ -997,7 +975,7 @@ test("registered Coder launcher creates two independent worktrees without transf
   writeFileSync(join(source, "shared.txt"), "source work\n");
   writeFileSync(join(source, "unrelated.txt"), "untracked source work\n");
   const before = git(source, "status", "--porcelain");
-  const { pi, ctx } = fleetParent(source);
+  const { pi, ctx } = fleetParent(source, undefined, "real");
   herdrFleet(pi);
   const a = await pi.tools.launch_agent.execute("a", { name: "alpha", task }, undefined, undefined, ctx);
   const b = await pi.tools.launch_agent.execute("b", { name: "bravo", task }, undefined, undefined, ctx);
@@ -1018,7 +996,7 @@ test("registered Coder launcher creates two independent worktrees without transf
 });
 
 test("base is rejected for explicit reuse and for Coordinators before any pane mutation", async () => {
-  const { source } = fleetRepo();
+  const { source } = checkoutFacts();
   const { pi, ctx } = fleetParent(source);
   herdrFleet(pi);
   for (const params of [{ cwd: source }, { role: "coordinator" }]) {
@@ -1036,16 +1014,15 @@ test("explicit cwd admits exactly a linked subdirectory, canonical aliases share
   herdrFleet(parent.pi);
   const result = await launch(parent, { cwd: join(alias, "nested") });
   assert.equal(result.details.cwd, join(cwd, "nested"));
-  assert.equal(result.details.worktreeKey, git(cwd, "rev-parse", "--absolute-git-dir"));
+  assert.equal(result.details.worktreeKey, gitKey(cwd));
   const before = paneMutations(parent).length;
   await assert.rejects(() => launch(parent, { cwd }), /already claimed/);
   assert.equal(paneMutations(parent).length, before);
 });
 
 test("primary and non-Git Coder cwd are refused; a Coordinator keeps its non-Git directory", async () => {
-  const { source } = fleetRepo();
-  const plain = mktmp("plain");
-  writeFileSync(join(plain, ".git"), `gitdir: ${join(plain, "missing")}\n`);
+  const { source } = checkoutFacts();
+  const plain = plainDir();
   const parent = fleetParent(source);
   herdrFleet(parent.pi);
   await assert.rejects(() => launch(parent, { cwd: source }), /linked task worktree/);
@@ -1092,7 +1069,7 @@ async function withLazyFetch(run: () => Promise<void>) {
 }
 
 test("admission and pre-pane release do not trigger an unchosen promisor neighbor's SSH command", async () => {
-  const { source, cwd } = linked();
+  const { source, cwd } = gitLinked();
   mkdirSync(join(cwd, ".pi"));
   writeFileSync(join(cwd, ".pi/settings.json"), "{}");
   const neighbor = promisorRepo();
@@ -1101,7 +1078,7 @@ test("admission and pre-pane release do not trigger an unchosen promisor neighbo
   mkdirSync(join(repo, "nested"));
   const alias = join(neighbor.dir, "alias");
   symlinkSync(repo, alias);
-  const parent = fleetParent(source);
+  const parent = fleetParent(source, undefined, "real");
   parent.roster.push({ name: "neighbor", pane_id: "wU:p9", workspace_id: "wU", cwd: repo, foreground_cwd: join(alias, "nested") });
   herdrFleet(parent.pi);
   await withLazyFetch(async () => {
@@ -1119,9 +1096,9 @@ test("admission and pre-pane release do not trigger an unchosen promisor neighbo
 });
 
 test("a code leaf from another session tree is refused without lazy-fetching that repository or creating a pane", async () => {
-  const { cwd } = linked();
+  const { cwd } = gitLinked();
   const session = promisorRepo();
-  const parent = fleetParent(session.source);
+  const parent = fleetParent(session.source, undefined, "real");
   parent.pi.events.on("pi-change-working-dir:resolve-execution-cwd", (request: { result?: { cwd: string } }) => { request.result = { cwd }; });
   herdrFleet(parent.pi);
   await withLazyFetch(async () => {
@@ -1133,18 +1110,18 @@ test("a code leaf from another session tree is refused without lazy-fetching tha
 
 test("post-start claims remain held after child exit; copied UUID/history cannot own another session file", async () => {
   const { source } = fleetRepo();
-  const owner = fleetParent(source);
+  const owner = fleetParent(source, undefined, "real");
   herdrFleet(owner.pi);
   const result = await launch(owner);
   for (const status of ["idle", "done", "unknown"]) {
     owner.roster[1].agent_status = status;
     await assert.rejects(() => release(owner, result.details.cwd), /detached workers stopped/);
   }
-  const fork = fleetParent(source, "fork-owner");
+  const fork = fleetParent(source, "fork-owner", "real");
   fork.ctx.sessionManager.getEntries = owner.ctx.sessionManager.getEntries;
   herdrFleet(fork.pi);
   await assert.rejects(() => release(fork, result.details.cwd), /canonical-file-bound owner/);
-  const copied = fleetParent(source, "fleet-owner");
+  const copied = fleetParent(source, "fleet-owner", "real");
   copied.ctx.sessionManager.getEntries = owner.ctx.sessionManager.getEntries;
   herdrFleet(copied.pi);
   await assert.rejects(() => release(copied, result.details.cwd), /canonical-file-bound owner/);
@@ -1158,7 +1135,7 @@ test("post-start claims remain held after child exit; copied UUID/history cannot
 test("missing native identity and uncertain task delivery keep claims even when the child disappears", async () => {
   for (const failedPhase of ["get", "prompt", "header"]) {
     const { source } = fleetRepo();
-    const parent = fleetParent(source);
+    const parent = fleetParent(source, undefined, "real");
     const exec = parent.pi.execImpl;
     parent.pi.execImpl = async (cmd: string, args: string[]) => {
       if (cmd === "herdr" && args[1] === failedPhase) return { code: failedPhase === "get" ? 0 : 1, stdout: '{"result":{}}', stderr: "uncertain delivery", killed: false };
@@ -1181,7 +1158,7 @@ test("missing native identity and uncertain task delivery keep claims even when 
 
 test("post-start, altered claim bytes and an orphaned native record all fail closed on release", async () => {
   const { source } = fleetRepo();
-  const parent = fleetParent(source);
+  const parent = fleetParent(source, undefined, "real");
   herdrFleet(parent.pi);
   const result = await launch(parent);
   parent.roster.length = 1;
@@ -1201,9 +1178,8 @@ test("post-start, altered claim bytes and an orphaned native record all fail clo
 });
 
 test("in-memory Coder parents are refused before any exec; Coordinator directory behavior remains", async () => {
-  const source = mktmp("in-memory");
+  const source = fleetTmp("in-memory");
   const parent = fleetParent(source);
-  writeFileSync(join(source, ".git"), `gitdir: ${join(source, "missing")}\n`);
   parent.ctx.sessionManager.getSessionFile = () => undefined;
   herdrFleet(parent.pi);
   await assert.rejects(() => launch(parent), /persistent native parent.*without --no-session/);
@@ -1217,7 +1193,7 @@ test("native owner-file symlinks preserve ownership, while copied and moved file
   writeFileSync(join(source, ".pi/settings.json"), "{}");
   git(source, "add", ".pi/settings.json");
   git(source, "commit", "-q", "-m", "resources");
-  const parent = fleetParent(source);
+  const parent = fleetParent(source, undefined, "real");
   const file = parent.ctx.sessionManager.getSessionFile();
   herdrFleet(parent.pi);
   await assert.rejects(() => launch(parent), /Project trust decision required/);
@@ -1253,7 +1229,7 @@ test("case-variant paths use physical cwd and native owner-file spelling", (t) =
 test("destination/ref collisions and uncertain Git add preserve inspectable state without a retry", async () => {
   for (const collision of ["path", "branch", "after-add"]) {
     const { source } = fleetRepo();
-    const parent = fleetParent(source);
+    const parent = fleetParent(source, undefined, "real");
     const append = parent.pi.appendEntry.bind(parent.pi);
     parent.pi.appendEntry = (type: string, data: { phase: string; cwd: string; branch: string }) => {
       append(type, data);
@@ -1281,7 +1257,7 @@ test("destination/ref collisions and uncertain Git add preserve inspectable stat
 test("tab/start/prompt failures retain the claim and pane evidence; no automatic cleanup or second mutation", async () => {
   for (const phase of ["tab", "start", "prompt"]) {
     const { source } = fleetRepo();
-    const parent = fleetParent(source);
+    const parent = fleetParent(source, undefined, "real");
     const exec = parent.pi.execImpl;
     parent.pi.execImpl = async (cmd: string, args: string[]) => {
       if (cmd === "herdr" && (args[0] === phase || args[1] === phase)) return { code: 1, stdout: "", stderr: "response lost", killed: false };
@@ -1303,7 +1279,7 @@ test("native trust is checked on the new worktree; explicit opt-out cannot appro
   writeFileSync(join(source, ".pi/settings.json"), "{}");
   git(source, "add", ".pi/settings.json");
   git(source, "commit", "-q", "-m", "project resources");
-  const parent = fleetParent(source);
+  const parent = fleetParent(source, undefined, "real");
   herdrFleet(parent.pi);
   await assert.rejects(() => launch(parent), /Project trust decision required.*release_worktree.*cwd/s);
   assert.equal(paneMutations(parent).length, 0);
@@ -1322,7 +1298,7 @@ test("claim readback I/O failure preserves uncertain state and malformed JSON na
   const { cwd } = linked();
   const parent = fleetParent(cwd);
   herdrFleet(parent.pi);
-  const path = join(git(cwd, "rev-parse", "--absolute-git-dir"), "pawprint-writer.json");
+  const path = join(gitKey(cwd), "pawprint-writer.json");
   const read = fs.readFileSync;
   const fault = mock.method(fs, "readFileSync", (...args: Parameters<typeof fs.readFileSync>) => {
     if (args[0] === path) throw new Error("fixture claim readback I/O failed");
@@ -1359,7 +1335,7 @@ test("explicit committed base and the human shortcut share the native path", asy
   writeFileSync(join(source, "shared.txt"), "later commit\n");
   git(source, "add", "shared.txt");
   git(source, "commit", "-q", "-m", "later");
-  const parent = fleetParent(source);
+  const parent = fleetParent(source, undefined, "real");
   herdrFleet(parent.pi);
   await parent.pi.commands.delegate.handler(`--base chosen-base lead ${task}`, parent.ctx);
   const record = parent.pi.state.entries.at(-1).data;
@@ -1370,10 +1346,10 @@ test("explicit committed base and the human shortcut share the native path", asy
 });
 
 test("/fleet labels only current-session native identities as owned, never neighboring or copied records", async () => {
-  const { source } = fleetRepo();
+  const { source, cwd } = linked();
   const parent = fleetParent(source);
   herdrFleet(parent.pi);
-  await launch(parent);
+  await launch(parent, { cwd });
   parent.roster.push({ name: "neighbor", pane_id: "wT:p3", workspace_id: "wT", cwd: source });
   await parent.pi.commands.fleet.handler("", parent.ctx);
   const text = parent.ctx.notes.at(-1).msg;
