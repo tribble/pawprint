@@ -25,6 +25,8 @@ const printFiles: string[] = JSON.parse(readFileSync(join(REPO, "manifest.json")
 
 // Every child env below spreads process.env: an ambient target would send default-target runs to a real dir.
 delete process.env.PAWPRINT_TARGET;
+// Same for repository-local Git variables: an inherited GIT_CONFIG outranks the scratch GIT_DIR below.
+for (const name of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).trim().split("\n")) delete process.env[name];
 
 // setup.sh wires core.hooksPath into the checkout it runs from; GIT_DIR sends
 // that write to a scratch repo so tests never touch this checkout's .git/config.
