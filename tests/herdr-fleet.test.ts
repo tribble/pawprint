@@ -60,6 +60,7 @@ const agentsReply = (agents: unknown) => ({
 // pin both so tests are the same inside and outside herdr.
 process.env.HERDR_PANE_ID = "wH:p1";
 process.env.HERDR_ENV = "1";
+delete process.env.HC_TERMINAL_ID; // Herdr is the only host here, whatever terminal runs the suite.
 delete process.env.PI_SUBAGENT_CHILD; // Exercise the interactive parent boundary unless a case selects a leaf.
 delete process.env.PI_INTERCOM_ROOT_SESSION_ID;
 delete process.env.PI_INTERCOM_PARENT_SESSION_ID;

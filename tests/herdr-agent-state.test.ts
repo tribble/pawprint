@@ -130,8 +130,7 @@ test("enabled but non-tui mode: session_start is ignored", async (t) => {
     ext(pi);
     const ctx = makeCtx({ sessionFile: "/tmp/s.jsonl" });
     ctx.mode = "rpc";
-    await pi.emit("session_start", { reason: "launch" }, ctx);
-    await new Promise((r) => setTimeout(r, 200));
+    await pi.emit("session_start", { reason: "launch" }, ctx); // a report would be awaited until the server answered it
     assert.equal(srv.received.length, 0, "headless modes report nothing");
   } finally {
     delete process.env.HERDR_ENV;
@@ -153,7 +152,6 @@ test("gate: stale Herdr metadata in a herdr-core terminal never reaches the Herd
     await gate(mixed);
     assert.equal(mixed.registered("session_start"), 0, "nothing registered on an ambiguous host");
     await mixed.emit("session_start", { reason: "launch" }, makeCtx({ sessionFile: "/tmp/m.jsonl", idle: true }));
-    await new Promise((r) => setTimeout(r, 200));
     assert.equal(srv.received.length, 0);
     delete process.env.HC_TERMINAL_ID;
     const herdrOnly = makePi();

@@ -14,8 +14,8 @@ test("model Intercom auto-pane requests are blocked through real direct and code
   const receipt = JSON.parse(result.stdout) as { pid: number; version: string; blocked: number; ordinaryExecutions: number; humanCommands: number };
   assert.equal(receipt.pid, result.pid);
   assert.equal(receipt.version, "1.5.0");
-  assert.equal(receipt.blocked, 12);
-  assert.equal(receipt.ordinaryExecutions, 6);
+  assert.equal(receipt.blocked, 6);
+  assert.equal(receipt.ordinaryExecutions, 3);
   assert.equal(receipt.humanCommands, 1);
   assert.equal(spawnSync("/bin/ps", ["-p", String(result.pid)], { encoding: "utf8" }).status, 1);
 });

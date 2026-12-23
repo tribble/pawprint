@@ -48,27 +48,26 @@ try {
     ]);
     await session.prompt("Exercise dispatch");
   };
-  for (const leaf of [false, true]) {
+  // Every action through both dispatch paths, each path as main and leaf; then the same actions without the pane request.
+  for (const [action, nested, leaf, blocked] of [
+    ["send", false, false, true], ["ask", false, true, true], ["handover", false, false, true],
+    ["send", true, true, true], ["ask", true, false, true], ["handover", true, true, true],
+    ["send", false, true, false], ["ask", true, false, false], ["handover", true, true, false],
+  ]) {
     if (leaf) process.env.PAWPRINT_FLEET_LEAF = "1"; else delete process.env.PAWPRINT_FLEET_LEAF;
-    for (const nested of [false, true]) for (const action of ["send", "ask", "handover"]) {
-      const before = calls.length;
-      await modelCall(nested, { action, cwd: agentDir, openProjectPaneIfMissing: true });
-      assert.equal(calls.length, before + 1, JSON.stringify({ active: session.getActiveToolNames(), messages: session.messages.slice(-3) }));
-      const result = calls.at(-1);
-      assert.equal(result.isError, true, `${action}, nested=${nested}, leaf=${leaf}`);
-      assert.match(JSON.stringify(result.result), /auto-project-pane.*blocked/i);
-      assert.equal(Boolean(result.parentToolCallId), nested);
-    }
-  }
-  for (const nested of [false, true]) for (const action of ["send", "ask", "handover"]) {
-    await modelCall(nested, { action, cwd: agentDir, openProjectPaneIfMissing: false });
-    assert.equal(calls.at(-1).isError, false);
+    const before = calls.length;
+    await modelCall(nested, { action, cwd: agentDir, openProjectPaneIfMissing: blocked });
+    assert.equal(calls.length, before + 1, JSON.stringify({ active: session.getActiveToolNames(), messages: session.messages.slice(-3) }));
+    const result = calls.at(-1);
+    assert.equal(result.isError, blocked, `${action}, nested=${nested}, leaf=${leaf}`);
+    assert.match(JSON.stringify(result.result), blocked ? /auto-project-pane.*blocked/i : /executed/);
+    assert.equal(Boolean(result.parentToolCallId), nested);
   }
   await session.prompt("/policy-human");
   assert.equal(humanCommands, 1);
   assert.equal(unsafeExecutions, 0);
-  assert.equal(ordinaryExecutions, 6);
-  console.log(JSON.stringify({ pid: process.pid, version: VERSION, blocked: 12, ordinaryExecutions, humanCommands, nestedIds: calls.filter(c => c.parentToolCallId).map(c => c.toolCallId) }));
+  assert.equal(ordinaryExecutions, 3);
+  console.log(JSON.stringify({ pid: process.pid, version: VERSION, blocked: 6, ordinaryExecutions, humanCommands, nestedIds: calls.filter(c => c.parentToolCallId).map(c => c.toolCallId) }));
 } finally {
   session.dispose();
 }

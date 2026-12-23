@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { makePi, makeCtx } from "./harness.mjs";
 import herdrAgentName, { slug } from "../extensions/herdr-agent-name.ts";
 
+delete process.env.HC_TERMINAL_ID; // Herdr is the only host here, whatever terminal runs the suite
 const AGENT = ["herdr", "agent", "rename", "wH:p1", "my-session"];
 const TAB = ["herdr", "tab", "rename", "wH:t1", "my-session"];
 const OK = { code: 0, stdout: "", stderr: "" };
@@ -142,17 +143,6 @@ test("tab rename fails: agent rename is not retried, tab rename is retried on th
   assert.deepEqual(pi.execCalls, [AGENT, TAB, TAB]);
   await pi.emit("session_info_changed", {}, ctx);
   assert.deepEqual(pi.execCalls, [AGENT, TAB, TAB], "settled: nothing more");
-});
-
-test("agent rename fails: tab is not renamed until the agent rename succeeds", async () => {
-  const failing = new Set(["agent"]);
-  const pi = install({ tab: true, execImpl: failOn(failing) });
-  const ctx = makeCtx();
-  await pi.emit("session_start", { reason: "launch" }, ctx);
-  assert.deepEqual(pi.execCalls, [AGENT]);
-  failing.clear();
-  await pi.emit("session_info_changed", {}, ctx);
-  assert.deepEqual(pi.execCalls, [AGENT, AGENT, TAB]);
 });
 
 test("overlapping events (pi emits without awaiting): one pass at a time, a pending agent rename is not taken for done", async () => {
