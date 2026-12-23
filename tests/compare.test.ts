@@ -4,7 +4,7 @@
 // Scratch stays in this worktree (.scratch/compare/, invisible to git via the
 // default-deny .gitignore and excluded from fixtureRepo copies), never /tmp.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -19,9 +19,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import type { TestContext } from "node:test";
+import { promisify } from "node:util";
 import { REPO, git, piPackageDir } from "./fixture.ts";
 
 const COMPARE = join(REPO, "scripts", "compare.ts");
@@ -104,11 +105,15 @@ function stubBin(root: string): string {
   return bin;
 }
 
+function cliEnv(root: string, bin: string) {
+  return { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_TRACE: join(root, "trace") };
+}
+
 function runCli(root: string, bin: string, args: string[], extraEnv: Record<string, string> = {}) {
   const tracePath = join(root, "trace");
   const r = spawnSync(process.execPath, [COMPARE, ...args], {
     encoding: "utf8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_TRACE: tracePath, ...extraEnv },
+    env: { ...cliEnv(root, bin), ...extraEnv },
   });
   return {
     status: r.status,
@@ -280,7 +285,7 @@ test("case input frozen across candidate arms: mid-run mutation, new-candidate-o
   assert.equal(readFileSync(join(resultsB, "hello", "alpha", "rep-1", "stdout"), "utf8"), readFileSync(join(resultsB, "hello", "beta", "rep-1", "stdout"), "utf8"), "one case, one input");
 });
 
-test("generate: nonzero exit, bounded process-group lifecycle, long argv delivered unchanged", (t) => {
+test("generate: nonzero exit, bounded process-group lifecycle, long argv delivered unchanged", async (t) => {
   const root = mkroot(t);
   const bin = stubBin(root);
   const corpus = join(root, "corpus");
@@ -289,28 +294,40 @@ test("generate: nonzero exit, bounded process-group lifecycle, long argv deliver
   writeJson(join(corpus, "cases.json"), [
     { id: "hello", promptFile: "hello.md", expectations: "EXPECTSECRET-1: must mention teaspoons", rubric: RUBRIC },
   ]);
-  const candidates = join(root, "candidates.json");
   const pgidFile = join(root, "sleeper.pgid");
   const bgPgidFile = join(root, "bg.pgid");
   const coopPidFile = join(root, "coop.pid");
   const orphanPidFile = join(root, "orphan.pid");
-  writeJson(candidates, [
-    { id: "bad", argv: ["failer"] },
-    { id: "slow", argv: ["termignorer", pgidFile] },
-    { id: "bg", argv: ["backgrounds", bgPgidFile] },
-    { id: "coop", argv: ["coopleader", coopPidFile] },
-    { id: "orphan", argv: ["fastorphan", orphanPidFile] },
-    { id: "long", argv: [process.execPath, "-e", "process.stdout.write(process.argv[1])", LONG_ARG] },
+  const args = (name: string) => [
+    "generate", "--corpus", corpus, "--candidates", join(root, `${name}.json`), "--results", join(root, `results-${name}`), "--timeout-ms", "800",
+  ];
+  const generate = async (name: string, candidates: Array<{ id: string; argv: string[] }>, counts: string) => {
+    writeJson(join(root, `${name}.json`), candidates);
+    const start = Date.now();
+    const { stdout } = await promisify(execFile)(process.execPath, [COMPARE, ...args(name)], { env: cliEnv(root, bin) });
+    const elapsed = Date.now() - start;
+    assert.ok(stdout.includes(`generate done: ${counts}, 0 skipped`), `${name}: ${stdout}`);
+    // A runner that records a timeout without killing its child lingers until the stub's 30s sleep ends.
+    assert.ok(elapsed < 15000, `${name}: whole invocation stays bounded, got ${elapsed}ms`);
+  };
+  // The real grace windows are idle waits: overlap them, each invocation with its own results.
+  // allSettled: every runner has reaped its group before a failure removes the scratch dir.
+  const runs = await Promise.allSettled([
+    generate("mixed", [
+      { id: "bad", argv: ["failer"] },
+      { id: "slow", argv: ["termignorer", pgidFile] },
+      { id: "coop", argv: ["coopleader", coopPidFile] },
+      { id: "long", argv: [process.execPath, "-e", "process.stdout.write(process.argv[1])", LONG_ARG] },
+    ], "1 ok, 3 failed"),
+    generate("bg", [{ id: "bg", argv: ["backgrounds", bgPgidFile] }], "1 ok, 0 failed"),
+    generate("orphan", [{ id: "orphan", argv: ["fastorphan", orphanPidFile] }], "1 ok, 0 failed"),
   ]);
-  const results = join(root, "results");
-  const args = ["generate", "--corpus", corpus, "--candidates", candidates, "--results", results, "--timeout-ms", "800"];
-  const r = runCli(root, bin, args);
-  assert.equal(r.status, 0, r.stderr);
+  for (const run of runs) if (run.status === "rejected") throw run.reason;
+  const results = join(root, "results-mixed");
   const longDir = join(results, "hello", "long", "rep-1");
   const long = readMeta(longDir);
   assert.equal(long.status, "ok", JSON.stringify(long));
   assert.equal(readFileSync(join(longDir, "stdout"), "utf8"), LONG_ARG);
-  assert.match(r.stdout, /generate done: 3 ok, 3 failed, 0 skipped/);
   const bad = readMeta(join(results, "hello", "bad", "rep-1"));
   assert.equal(bad.status, "failed");
   assert.equal(bad.reason, "nonzero-exit");
@@ -330,17 +347,17 @@ test("generate: nonzero exit, bounded process-group lifecycle, long argv deliver
   assert.ok(procGone(coopPidFile), "TERM-ignoring grandchild reaped even though the leader died on SIGTERM");
   // fast-exiting leader + TERM-ignoring grandchild: success verdict waits for
   // the escalation, nothing outlives the run
-  const orphan = readMeta(join(results, "hello", "orphan", "rep-1"));
+  const orphan = readMeta(join(root, "results-orphan", "hello", "orphan", "rep-1"));
   assert.equal(orphan.status, "ok");
   assert.ok(orphan.durationMs < 15000, `fast exit stays bounded, got ${orphan.durationMs}ms`);
   assert.ok(procGone(orphanPidFile), "TERM-ignoring grandchild reaped after a fast leader exit");
   // cooperative background helper: reaped by the group SIGTERM, no false timeout
-  const bg = readMeta(join(results, "hello", "bg", "rep-1"));
+  const bg = readMeta(join(root, "results-bg", "hello", "bg", "rep-1"));
   assert.equal(bg.status, "ok");
   assert.ok(groupGone(bgPgidFile), "backgrounded grandchild's process group reaped after success");
   const before = readFileSync(join(results, "hello", "bad", "rep-1", "meta.json"), "utf8");
-  const r2 = runCli(root, bin, args);
-  assert.match(r2.stdout, /0 ok, 0 failed, 6 skipped/);
+  const r2 = runCli(root, bin, args("mixed"));
+  assert.match(r2.stdout, /0 ok, 0 failed, 4 skipped/);
   assert.equal(readFileSync(join(results, "hello", "bad", "rep-1", "meta.json"), "utf8"), before, "failures preserved verbatim");
 });
 
@@ -847,42 +864,23 @@ test("shipped examples run end-to-end offline: writing + greptile, controlled pi
   assert.ok(!seen.stdout.includes("/fable/") && !seen.stdout.includes("/astra/"), "no candidate identity in model-visible file names");
   assert.match(seen.stdout, /You are grading one agent reply/);
 
-  // changed-rubric regrading on the shipped example configs: copy the corpus
-  // to scratch (absolute prompt paths), grade, change one case's rubric, and
-  // regrade — a new revision grades the new rubric, the old one is preserved
-  const wfix = join(root, "wcopy");
-  mkdirSync(wfix);
-  interface WritingCase {
-    id: string;
-    promptFile?: string;
-    rubric: Record<string, number>;
-  }
-  const casesCopy = JSON.parse(readFileSync(join(wcorpus, "cases.json"), "utf8")) as WritingCase[];
-  for (const c of casesCopy) if (c.promptFile) c.promptFile = resolve(wcorpus, c.promptFile);
-  writeJson(join(wfix, "cases.json"), casesCopy);
-  for (const f of ["graders.json", "grader-prompt.md"]) copyFileSync(join(wcorpus, f), join(wfix, f));
-  const wfixGraders = JSON.parse(readFileSync(join(wfix, "graders.json"), "utf8")) as Array<{ env: Record<string, string> }>;
-  for (const gr_ of wfixGraders) gr_.env.PI_CODING_AGENT_DIR = join(REPO, "examples", "pi-agent");
-  writeJson(join(wfix, "graders.json"), wfixGraders);
-  const wresults2 = join(root, "wresults2");
-  const wg = runCli(root, bin, ["generate", "--corpus", wfix, "--candidates", join(wcorpus, "candidates.json"), "--results", wresults2]);
-  assert.equal(wg.status, 0, wg.stderr);
-  assert.match(wg.stdout, /generate done: 16 ok, 0 failed, 0 skipped/);
-  const wgr = runCli(root, bin, ["grade", "--corpus", wfix, "--graders", join(wfix, "graders.json"), "--results", wresults2]);
-  assert.match(wgr.stdout, /grade done: 32 ok, 0 failed, 0 skipped/);
-  const changedCase = casesCopy[0].id;
-  casesCopy[0].rubric = { ...casesCopy[0].rubric, brevity: 2 };
-  writeJson(join(wfix, "cases.json"), casesCopy);
-  const wgr2 = runCli(root, bin, ["grade", "--corpus", wfix, "--graders", join(wfix, "graders.json"), "--results", wresults2]);
-  assert.match(wgr2.stdout, /grade done: 4 ok, 0 failed, 28 skipped/, "only the changed case's attempts regrade");
-  const changedRev2 = join(wresults2, changedCase, "fable", "rep-1", "grades", "grader-fable", "rev-2");
-  assert.match(readFileSync(join(changedRev2, "rubric.md"), "utf8"), /- brevity: 0\.\.2/, "new revision grades the changed rubric");
-  const changedRev1 = join(wresults2, changedCase, "fable", "rep-1", "grades", "grader-fable", "rev-1");
-  assert.ok(!readFileSync(join(changedRev1, "rubric.md"), "utf8").includes("brevity"), "old revision's rubric preserved");
-  assert.ok(existsSync(join(changedRev1, "parsed.json")), "old revision's grade preserved");
-  const wt2 = runCli(root, bin, ["tabulate", "--results", wresults2]);
-  assert.equal(wt2.status, 0, wt2.stderr);
-  assert.match(readFileSync(join(wresults2, "tables.md"), "utf8"), /brevity/, "tables reflect the regraded rubric");
+  // changed-rubric regrading: the shipped graders over the grades above, with
+  // one case's rubric changed in a scratch corpus — a new revision grades the
+  // new rubric, the old one is preserved
+  const changedCorpus = join(root, "changed-corpus");
+  mkdirSync(changedCorpus);
+  const changedCases = JSON.parse(readFileSync(join(wcorpus, "cases.json"), "utf8")) as Array<{ id: string; rubric: Record<string, number> }>;
+  changedCases[0].rubric.brevity = 2;
+  writeJson(join(changedCorpus, "cases.json"), changedCases);
+  const regrade = runCli(root, bin, ["grade", "--corpus", changedCorpus, "--graders", join(wcorpus, "graders.json"), "--results", wresults]);
+  assert.match(regrade.stdout, /grade done: 4 ok, 0 failed, 28 skipped/, "only the changed case's attempts regrade");
+  const changedGrades = join(wresults, changedCases[0].id, "fable", "rep-1", "grades", "grader-fable");
+  assert.match(readFileSync(join(changedGrades, "rev-2", "rubric.md"), "utf8"), /- brevity: 0\.\.2/, "new revision grades the changed rubric");
+  assert.ok(!readFileSync(join(changedGrades, "rev-1", "rubric.md"), "utf8").includes("brevity"), "old revision's rubric preserved");
+  assert.ok(existsSync(join(changedGrades, "rev-1", "parsed.json")), "old revision's grade preserved");
+  const retab = runCli(root, bin, ["tabulate", "--results", wresults]);
+  assert.equal(retab.status, 0, retab.stderr);
+  assert.match(readFileSync(join(wresults, "tables.md"), "utf8"), /brevity/, "tables reflect the regraded rubric");
 
   // --- examples/greptile offline fixture with stub greptile + stub pi ---
   const gfix = join(root, "gfix");
