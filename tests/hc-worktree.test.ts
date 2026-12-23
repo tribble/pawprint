@@ -16,7 +16,9 @@ Object.assign(process.env, { GIT_CEILING_DIRECTORIES: REPO, GIT_CONFIG_NOSYSTEM:
 const HELPER = new URL("../agent/configs/hc-worktree.ts", import.meta.url).pathname;
 
 // Replies are files named by the exact command line, so a call this suite did not record fails.
-const REPLY = `exec cat "\${0%/*}/../replies/\${0##*/} $*"\n`;
+// Recorded arguments have no whitespace or slash; refusing those keeps ["ls --json"] from passing as ["ls", "--json"].
+const REPLY = `for arg; do case $arg in "" | *[[:space:]/]*) exit 9 ;; esac; done
+exec cat "\${0%/*}/../replies/\${0##*/} $*"\n`;
 const LSOF = `lsof -a -u ${process.getuid?.()} -d cwd -Fpcn`;
 
 // Above every platform's pid limit: a helper that signalled a recorded occupant would reach no process.
