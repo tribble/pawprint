@@ -1,15 +1,16 @@
 // migration.test.ts — retiring the live worktree is a METADATA-ONLY rename of
-// the .git gitfile, exercised here on synthetic locked worktrees of fixture
+// the .git gitfile, exercised here on synthetic locked worktrees of small
 // repos (never ~/.pi). The shell blocks below are the exact commands README.md
-// ("Retiring the worktree") documents for the parent — keep them in sync.
+// ("Retiring the worktree") documents for the parent; the first test compares
+// the two as text, so nothing is ever executed from the README.
 // Every block starts with set -e and each precondition is its own simple
 // command, so a failed check stops the sequence before the mv.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fixtureRepo, git, mktmp } from "./fixture.ts";
+import { REPO, git, manifest, mktmp } from "./fixture.ts";
 
 // --- the documented commands (README.md "Retiring the worktree") ------------
 const MIGRATE = `set -e
@@ -32,13 +33,34 @@ mv "$LIVE/.git-pawprint-retired" "$LIVE/.git"
 git -C "$LIVE" status --porcelain
 `;
 
+const UNLOCK = `set -e
+git -C "$CLONE" worktree unlock "$LIVE"
+git -C "$CLONE" worktree prune --dry-run --verbose --expire now
+`;
+
+const PRUNE = `set -e
+git -C "$CLONE" worktree prune --verbose --expire now
+git -C "$CLONE" switch main
+test "$(git -C "$CLONE" symbolic-ref --quiet HEAD)" = refs/heads/main
+`;
+
 // Routine source refresh requires the base checkout attached to main.
 const REFRESH = `set -e
 test "$(git -C "$CLONE" symbolic-ref --quiet HEAD)" = refs/heads/main
 git -C "$CLONE" fetch origin main
 git -C "$CLONE" merge --ff-only FETCH_HEAD
 `;
+// The README's refresh block goes on to apply; the tests put a marker file there instead.
+const APPLY = `"$CLONE"/setup.sh --apply
+cd "$CLONE" && scripts/validate.sh
+`;
 // ---------------------------------------------------------------------------
+
+test("README documents exactly the commands tested here", () => {
+  const section = readFileSync(join(REPO, "README.md"), "utf8").split(/^## /m).find((s) => s.startsWith("Retiring the worktree\n"))!;
+  const blocks = [...section.matchAll(/^```sh\n(set -e\n[^]*?)^```$/gm)].map((m) => m[1]!.replace(/[ \t]+#.*$/gm, ""));
+  assert.deepEqual(blocks, [MIGRATE, ROLLBACK, UNLOCK, PRUNE, REFRESH + APPLY]);
+});
 
 const runBlock = (block: string, live: string, clone: string) =>
   spawnSync("bash", ["-c", block], {
@@ -48,126 +70,121 @@ const runBlock = (block: string, live: string, clone: string) =>
     env: { ...process.env, LIVE: live, CLONE: clone, GIT_CEILING_DIRECTORIES: dirname(live) },
   });
 
-function linkedLive(repo: string) {
+function smallRepo() {
+  const repo = join(mktmp("mig"), "repo");
+  mkdirSync(join(repo, "agent"), { recursive: true });
+  writeFileSync(join(repo, "agent", "AGENTS.md"), "v1\n");
+  writeFileSync(join(repo, "agent", "settings.json"), "{}\n");
+  git(repo, "init", "-q", "-b", "main");
+  commit(repo, "fixture");
+  return repo;
+}
+function commit(repo: string, message: string) {
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "--no-verify", "-m", message);
+}
+
+function linkedLive() {
   // Historical layout before retirement, not today's plain ~/.pi directory:
   // main in the locked live worktree, source clone detached.
+  const repo = smallRepo();
   git(repo, "switch", "-q", "--detach");
   const live = join(mktmp("mig"), "pi");
   git(repo, "worktree", "add", "-q", "--lock", "--reason", "live pi config", live, "main");
   writeFileSync(join(live, "agent", "auth.json"), JSON.stringify({ synthetic: "SENTINEL" }));
-  mkdirSync(join(live, "agent", "sessions"), { recursive: true });
+  mkdirSync(join(live, "agent", "sessions"));
   writeFileSync(join(live, "agent", "sessions", "s.jsonl"), "{}\n");
-  const settingsPath = join(live, "agent", "settings.json");
-  const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
-  settings.lastChangelogVersion = "999.0.0"; // the runtime stamp pi wrote
-  writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
-  return live;
+  writeFileSync(join(live, "agent", "settings.json"), JSON.stringify({ lastChangelogVersion: "999.0.0" })); // the runtime stamp pi wrote
+  return { repo, live };
 }
 
 test("migration block: guarded rename aside → plain dir, files untouched, locked entry kept; rollback block → worktree again", () => {
-  const repo = fixtureRepo();
-  const live = linkedLive(repo);
-  const sentinel = readFileSync(join(live, "agent", "auth.json"));
+  const { repo, live } = linkedLive();
+  const files = manifest(join(live, "agent"));
+  const status = git(live, "status", "--porcelain");
 
   const mig = runBlock(MIGRATE, live, repo);
   assert.equal(mig.status, 0, mig.stderr);
   assert.ok(!existsSync(join(live, ".git")), "gitfile retired");
   assert.ok(lstatSync(join(live, ".git-pawprint-retired")).isFile(), "retired pointer kept");
-  assert.deepEqual(readFileSync(join(live, "agent", "auth.json")), sentinel, "credentials untouched");
-  assert.ok(existsSync(join(live, "agent", "sessions", "s.jsonl")), "sessions untouched");
-  assert.ok(readFileSync(join(live, "agent", "settings.json"), "utf8").includes("999.0.0"), "runtime stamp untouched");
+  assert.deepEqual(manifest(join(live, "agent")), files, "credentials, sessions and the runtime stamp untouched");
 
   // the worktree is LOCKED: its admin entry survives even an explicit prune,
   // so rollback never needs a repair
   git(repo, "worktree", "prune", "-v");
-  assert.match(git(repo, "worktree", "list", "--porcelain"), new RegExp(`worktree ${live}\\n`), "admin entry kept");
+  assert.ok(git(repo, "worktree", "list", "--porcelain").includes(`worktree ${live}\n`), "admin entry kept");
 
   const back = runBlock(ROLLBACK, live, repo);
   assert.equal(back.status, 0, back.stderr);
   assert.equal(git(live, "branch", "--show-current"), "main");
-  assert.match(git(live, "status", "--porcelain"), /(^|\n) ?M agent\/settings\.json/, "the same uncommitted diff as before");
+  assert.equal(git(live, "status", "--porcelain"), status, "the same uncommitted diff as before");
 });
 
 test("migration preconditions stop the sequence before the mv", () => {
-  // rename target already exists as a directory
-  {
-    const repo = fixtureRepo();
-    const live = linkedLive(repo);
-    mkdirSync(join(live, ".git-pawprint-retired"));
-    const r = runBlock(MIGRATE, live, repo);
-    assert.notEqual(r.status, 0, "must refuse to clobber an existing retired path");
-    assert.ok(lstatSync(join(live, ".git")).isFile(), "gitfile never moved");
-    assert.deepEqual(readdirSync(join(live, ".git-pawprint-retired")), [], "target untouched");
-  }
-  // rename target exists as a DANGLING symlink (-e misses it; -L catches it)
-  {
-    const repo = fixtureRepo();
-    const live = linkedLive(repo);
-    symlinkSync(join(mktmp("mig"), "nowhere"), join(live, ".git-pawprint-retired"));
-    const r = runBlock(MIGRATE, live, repo);
-    assert.notEqual(r.status, 0, "dangling symlink at the target must stop the migration");
-    assert.ok(lstatSync(join(live, ".git")).isFile(), "gitfile never moved");
-  }
-  // worktree not locked (rollback would expire with the next prune)
-  {
-    const repo = fixtureRepo();
-    const live = linkedLive(repo);
-    git(repo, "worktree", "unlock", live);
-    const r = runBlock(MIGRATE, live, repo);
-    assert.notEqual(r.status, 0, "unlocked worktree must stop the migration");
-    assert.ok(lstatSync(join(live, ".git")).isFile(), "gitfile never moved");
-    assert.ok(!existsSync(join(live, ".git-pawprint-retired")));
-  }
-  // a worktree of a DIFFERENT repo (common-dir mismatch)
-  {
-    const repoA = fixtureRepo();
-    const repoB = fixtureRepo();
-    git(repoB, "switch", "-q", "--detach");
-    const live = join(mktmp("mig"), "pi");
-    git(repoB, "worktree", "add", "-q", "--lock", live, "main");
-    const r = runBlock(MIGRATE, live, repoA);
-    assert.notEqual(r.status, 0, "common-dir mismatch must stop the migration");
-    assert.ok(lstatSync(join(live, ".git")).isFile(), "gitfile never moved");
-  }
+  const { repo, live } = linkedLive();
+  const retired = join(live, ".git-pawprint-retired");
+  const pointer = readFileSync(join(live, ".git"), "utf8");
+  const refuses = (why: string, clone = repo) => {
+    assert.notEqual(runBlock(MIGRATE, live, clone).status, 0, why);
+    assert.equal(readFileSync(join(live, ".git"), "utf8"), pointer, `${why}: gitfile never moved`);
+  };
+  mkdirSync(retired);
+  refuses("rename target exists as a directory");
+  assert.deepEqual(readdirSync(retired), [], "target untouched");
+  rmdirSync(retired);
+
+  symlinkSync(join(live, "nowhere"), retired);   // -e misses it; -L catches it
+  refuses("rename target is a dangling symlink");
+  rmSync(retired);
+
+  git(repo, "worktree", "unlock", live);
+  refuses("unlocked worktree: rollback would expire with the next prune");
+  git(repo, "worktree", "lock", "--reason", "live pi config", live);
+
+  refuses("a worktree of a different repo", smallRepo());
+
+  // every fault removed: the same tree migrates, so each refusal above came from its fault
+  const r = runBlock(MIGRATE, live, repo);
+  assert.equal(r.status, 0, r.stderr);
 });
 
 test("rollback preconditions stop before the rename", () => {
-  // retired pointer is a DIRECTORY, not the renamed gitfile
-  {
-    const repo = fixtureRepo();
-    const live = linkedLive(repo);
-    const gitfile = readFileSync(join(live, ".git"));
-    spawnSync("rm", [join(live, ".git")]);
-    mkdirSync(join(live, ".git-pawprint-retired"));
-    writeFileSync(join(live, ".git-pawprint-retired", "stray"), gitfile);
-    const r = runBlock(ROLLBACK, live, repo);
-    assert.notEqual(r.status, 0, "retired-as-directory must stop rollback");
-    assert.ok(!existsSync(join(live, ".git")), "no nested .git/.git created");
-  }
-  // an active .git pointer already exists
-  {
-    const repo = fixtureRepo();
-    const live = linkedLive(repo);
-    writeFileSync(join(live, ".git-pawprint-retired"), "gitdir: /elsewhere\n");
-    const r = runBlock(ROLLBACK, live, repo);
-    assert.notEqual(r.status, 0, "existing active pointer must stop rollback");
-    assert.match(readFileSync(join(live, ".git"), "utf8"), /^gitdir: /, "active gitfile untouched");
-  }
+  const { repo, live } = linkedLive();
+  const active = join(live, ".git");
+  const retired = join(live, ".git-pawprint-retired");
+  const pointer = readFileSync(active, "utf8");
+  assert.equal(runBlock(MIGRATE, live, repo).status, 0);
+
+  writeFileSync(active, "gitdir: /elsewhere\n");
+  assert.notEqual(runBlock(ROLLBACK, live, repo).status, 0, "existing active pointer must stop rollback");
+  assert.equal(readFileSync(active, "utf8"), "gitdir: /elsewhere\n", "active pointer untouched");
+  assert.equal(readFileSync(retired, "utf8"), pointer, "retired pointer untouched");
+  rmSync(active);
+
+  rmSync(retired);
+  mkdirSync(retired);
+  assert.notEqual(runBlock(ROLLBACK, live, repo).status, 0, "retired-as-directory must stop rollback");
+  assert.ok(!existsSync(active), "the directory never became .git");
+  rmdirSync(retired);
+
+  // both faults removed: the same tree rolls back
+  writeFileSync(retired, pointer);
+  const r = runBlock(ROLLBACK, live, repo);
+  assert.equal(r.status, 0, r.stderr);
 });
 
-function advanceOrigin(repo: string): string {
-  const other = join(mktmp("mig"), "other");
-  execFileSync("git", ["clone", "-q", join(dirname(repo), "origin.git"), other]);
-  writeFileSync(join(other, "agent", "AGENTS.md"), "v2\n");
-  git(other, "add", "agent/AGENTS.md");
-  git(other, "commit", "-qm", "v2");
-  git(other, "push", "-q", "origin", "HEAD:main");
-  return git(other, "rev-parse", "HEAD");
+/** A clone on main whose origin has since gained the commit "v2". */
+function behindOrigin() {
+  const origin = smallRepo();
+  const repo = join(dirname(origin), "clone");
+  git(origin, "clone", "-q", origin, repo);
+  writeFileSync(join(origin, "agent", "AGENTS.md"), "v2\n");
+  commit(origin, "v2");
+  return { repo, originHead: git(origin, "rev-parse", "HEAD") };
 }
 
 test("source refresh fast-forwards main and remains attached", () => {
-  const repo = fixtureRepo();
-  const originHead = advanceOrigin(repo);
+  const { repo, originHead } = behindOrigin();
   const r = runBlock(REFRESH, repo, repo);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(git(repo, "rev-parse", "main"), originHead, "main fast-forwarded");
@@ -175,81 +192,51 @@ test("source refresh fast-forwards main and remains attached", () => {
   assert.equal(readFileSync(join(repo, "agent", "AGENTS.md"), "utf8"), "v2\n");
 });
 
-for (const checkout of ["detached", "task"]) {
-  test(`source refresh refuses ${checkout} before fetch, merge or apply`, () => {
-    const repo = fixtureRepo();
-    if (checkout === "detached") git(repo, "switch", "-q", "--detach");
-    else git(repo, "switch", "-qc", checkout);
-    advanceOrigin(repo);
-    const before = {
-      head: git(repo, "rev-parse", "HEAD"),
-      main: git(repo, "rev-parse", "main"),
-      remote: git(repo, "rev-parse", "origin/main"),
-      fetch: readFileSync(join(repo, ".git", "FETCH_HEAD"), "utf8"),
-      branch: git(repo, "branch", "--show-current"),
-      status: git(repo, "status", "--porcelain"),
-      content: readFileSync(join(repo, "agent", "AGENTS.md"), "utf8"),
-    };
+test("source refresh refuses a detached or task checkout before fetch, merge or apply", () => {
+  const { repo } = behindOrigin();
+  const state = () => [git(repo, "rev-parse", "HEAD"), git(repo, "branch", "--show-current"), git(repo, "for-each-ref"), git(repo, "status", "--porcelain")];
+  for (const checkout of [["--detach"], ["-c", "task"]]) {
+    git(repo, "switch", "-q", ...checkout);
+    const before = state();
     const r = runBlock(`${REFRESH}touch "$CLONE/applied"\n`, repo, repo);
     assert.notEqual(r.status, 0, "non-main checkout must stop the deploy sequence");
-    assert.equal(git(repo, "rev-parse", "HEAD"), before.head);
-    assert.equal(git(repo, "rev-parse", "main"), before.main);
-    assert.equal(git(repo, "rev-parse", "origin/main"), before.remote, "no fetch");
-    assert.equal(readFileSync(join(repo, ".git", "FETCH_HEAD"), "utf8"), before.fetch);
-    assert.equal(git(repo, "branch", "--show-current"), before.branch, "no branch switch");
-    assert.equal(git(repo, "status", "--porcelain"), before.status);
-    assert.equal(readFileSync(join(repo, "agent", "AGENTS.md"), "utf8"), before.content);
-    assert.ok(!existsSync(join(repo, "applied")), "apply step not reached");
-  });
-}
+    assert.deepEqual(state(), before, `${checkout.join(" ")}: no fetch, merge, branch switch or apply`);
+    assert.ok(!existsSync(join(repo, ".git", "FETCH_HEAD")), "fetch step not reached");
+  }
+});
 
 test("source refresh refuses a non-fast-forward without merging or applying", () => {
-  const repo = fixtureRepo();
-  advanceOrigin(repo);
+  const { repo } = behindOrigin();
   writeFileSync(join(repo, "README.md"), "local\n");
-  git(repo, "add", "README.md");
-  git(repo, "commit", "-qm", "local");
+  commit(repo, "local");
   const head = git(repo, "rev-parse", "HEAD");
   const r = runBlock(`${REFRESH}touch "$CLONE/applied"\n`, repo, repo);
   assert.notEqual(r.status, 0);
   assert.equal(git(repo, "branch", "--show-current"), "main");
   assert.equal(git(repo, "rev-parse", "HEAD"), head, "no merge commit or reset");
-  assert.equal(readFileSync(join(repo, "README.md"), "utf8"), "local\n");
-  assert.ok(!existsSync(join(repo, "applied")), "apply step not reached");
+  assert.equal(git(repo, "status", "--porcelain"), "", "tree untouched, apply step not reached");
 });
 
 test("migration completion frees main without touching live files or unrelated worktrees; rollback then cannot relink", () => {
-  const repo = fixtureRepo();
-  const live = linkedLive(repo);
+  const { repo, live } = linkedLive();
   const unrelated = join(mktmp("mig"), "task");
   git(repo, "worktree", "add", "-qb", "task", unrelated);
-  const settings = readFileSync(join(live, "agent", "settings.json"));
-  const session = readFileSync(join(live, "agent", "sessions", "s.jsonl"));
-  const sentinel = readFileSync(join(live, "agent", "auth.json"));
+  const files = manifest(join(live, "agent"));
   const admin = readFileSync(join(live, ".git"), "utf8").trim().replace(/^gitdir: /, "");
   const mig = runBlock(MIGRATE, live, repo);
   assert.equal(mig.status, 0, mig.stderr);
-  git(repo, "worktree", "unlock", live);
-  const dryRun = spawnSync("git", ["-C", repo, "worktree", "prune", "--dry-run", "--verbose", "--expire", "now"], { encoding: "utf8" });
+  const dryRun = runBlock(UNLOCK, live, repo);
   assert.equal(dryRun.status, 0, dryRun.stderr);
   const candidates = `${dryRun.stdout}${dryRun.stderr}`.trim();
   assert.equal(candidates.split("\n").length, 1, "only the retired entry may be pruned");
   assert.ok(candidates.startsWith(`Removing worktrees/${admin.split("/").at(-1)}:`), candidates);
-  git(repo, "worktree", "prune", "--verbose", "--expire", "now");
-  git(repo, "switch", "main");
+  const prune = runBlock(PRUNE, live, repo);
+  assert.equal(prune.status, 0, prune.stderr);
   assert.equal(git(repo, "branch", "--show-current"), "main", "base returned to main");
   assert.ok(!git(repo, "worktree", "list").includes(live), "admin entry gone");
   assert.equal(git(unrelated, "branch", "--show-current"), "task", "unrelated worktree kept");
-  assert.match(git(repo, "worktree", "list", "--porcelain"), new RegExp(`worktree ${unrelated}\\n`));
-  assert.deepEqual(readFileSync(join(live, "agent", "settings.json")), settings);
-  assert.deepEqual(readFileSync(join(live, "agent", "sessions", "s.jsonl")), session);
-  assert.deepEqual(readFileSync(join(live, "agent", "auth.json")), sentinel);
+  assert.deepEqual(manifest(join(live, "agent")), files);
   assert.ok(!existsSync(join(live, ".git")), "live remains plain");
 
-  spawnSync("mv", [join(live, ".git-pawprint-retired"), join(live, ".git")]);
-  const gone = runBlock("git -C \"$LIVE\" status", live, repo);
-  assert.notEqual(gone.status, 0, "rename-back alone no longer relinks");
-  const repair = spawnSync("git", ["-C", repo, "worktree", "repair", live], { encoding: "utf8" });
-  assert.notEqual(repair.status, 0);
-  assert.notEqual(runBlock("git -C \"$LIVE\" branch --show-current", live, repo).status, 0, "repair cannot recreate a pruned entry — hence: prune only once rollback is unwanted");
+  assert.notEqual(runBlock(ROLLBACK, live, repo).status, 0, "rollback reports failure once the entry is pruned");
 });
