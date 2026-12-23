@@ -169,6 +169,13 @@ test("unsafe target shapes are refused before any read or write", () => {
   assert.match(r.stderr, /symlinked path component/);
   assert.equal(readFileSync(join(realDir, "settings.json"), "utf8"), "{}\n", "link target untouched");
 
+  // the target itself a symlink: refused the same way
+  symlinkSync(join(realDir, "settings.json"), join(live, "settings.json"));
+  r = runDirect(["settings", SETTINGS, join(live, "settings.json")]);
+  assert.notEqual(r.status, 0, r.stdout);
+  assert.match(r.stderr, /symlinked path component/);
+  assert.equal(readFileSync(join(realDir, "settings.json"), "utf8"), "{}\n", "link target untouched");
+
   // non-regular destination: a directory where the managed file belongs
   const dirDst = join(live, "mcp.json");
   mkdirSync(dirDst);
@@ -217,10 +224,17 @@ test("malformed managed boundaries are refused without discarding live data", ()
   const live = mktmp("boundary");
   const dst = join(live, "mcp.json");
 
+  // the live file is JSON, but not an object
+  writeFileSync(dst, "[1,2]");
+  let r = runDirect(["mcp", MCP, dst]);
+  assert.notEqual(r.status, 0, r.stdout);
+  assert.match(r.stderr, /not a JSON object — not touching it/);
+  assert.equal(readFileSync(dst, "utf8"), "[1,2]");
+
   // live mcpServers is an array (pi's own MCP writer refuses this shape too)
   const arrayLive = JSON.stringify({ mcpServers: [{ name: "slack" }] });
   writeFileSync(dst, arrayLive);
-  let r = runDirect(["mcp", MCP, dst]);
+  r = runDirect(["mcp", MCP, dst]);
   assert.notEqual(r.status, 0, r.stdout);
   assert.match(r.stderr, /mcpServers is not an object/);
   assert.equal(readFileSync(dst, "utf8"), arrayLive, "live bytes kept");
