@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 // pr-steer — one-shot fire-and-forget steer to a pi session over pi-intercom.
-// Used by pr-watch's tracked-PR feature (`pr-watch track ... --agent <session>`),
-// which always passes the agent's intercom session ID (agent_id in track.json).
 //
-// Adopted from pr-watch's pr-steer; maintained and installed by pawprint.
+// Maintained and installed by pawprint.
 // Uses the installed standalone pi-intercom client and its own TypeScript loader.
 
 import { existsSync } from "node:fs";
@@ -18,8 +16,8 @@ function usage() {
   return `Usage: ${PROG} --to <intercom-session> --body <text>
 
 Sends <text> as a steer message to the pi session whose intercom ID (native UUID,
-stable across renames) is <intercom-session>. Names are not addresses: turn one
-into an ID first with \`pr-note --resolve <name>\`.
+stable across renames) is <intercom-session>. Names are not addresses: the target
+session's full ID is in its own intercom status.
 Exit 0 when the broker accepted the message, 1 otherwise (unknown session,
 no broker, send rejected). Broker operations use the standalone client's bounded timeouts.`;
 }
@@ -88,7 +86,7 @@ async function main() {
     const sessions = await client.listSessions();
     const target = sessions.find((s) => s.id === to);
     if (!target) {
-      fail(`no intercom session with id "${to}" is connected (names are not addresses: pr-note --resolve <name>)`);
+      fail(`no intercom session with id "${to}" is connected (names are not addresses: pass the full ID from the target session's intercom status)`);
     }
 
     const result = await client.send(target.id, { text: body });
