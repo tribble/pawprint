@@ -1134,19 +1134,19 @@ test("every failure from tab creation to post-prompt identity keeps the claim, w
     ["prompt", ["tab", "started"], ["create", "start", "prompt"]],
     ["header", ["tab", "started"], ["create", "start", "prompt"]],
   ] as const) {
-    const { source, cwd } = linked();
-    const parent = fleetParent(source);
+    const parent = fleetParent(checkoutFacts().source);
     const exec = parent.pi.execImpl;
     parent.pi.execImpl = async (cmd: string, args: string[]) => {
       if (cmd === "herdr" && (args[0] === failure || args[1] === failure)) return { code: failure === "get" ? 0 : 1, stdout: '{"result":{}}', stderr: "response lost", killed: false };
       const result = await exec(cmd, args);
-      if (failure === "header" && args[1] === "prompt") writeFileSync(sessionFile(parent.roster[1]), JSON.stringify({ type: "session", id: "wrong-child", cwd }) + "\n");
+      if (failure === "header" && args[1] === "prompt") writeFileSync(sessionFile(parent.roster[1]), JSON.stringify({ type: "session", id: "wrong-child", cwd: parent.roster[1].cwd }) + "\n");
       return result;
     };
     herdrFleet(parent.pi);
-    await assert.rejects(() => launch(parent, { cwd }), /Keep partial state/, failure);
+    await assert.rejects(() => launch(parent), /Keep partial state/, failure);
     const record = parent.pi.state.entries.at(-1).data;
-    assert.deepEqual(parent.pi.state.entries.map((entry: { data: { phase: string } }) => entry.data.phase), ["intent", "claimed", "tab-requested", ...phases, "uncertain"], failure);
+    const { cwd } = record;
+    assert.deepEqual(parent.pi.state.entries.map((entry: { data: { phase: string } }) => entry.data.phase), ["git-requested", "worktree", "claimed", "tab-requested", ...phases, "uncertain"], failure);
     assert.equal(record.paneId, failure === "tab" ? undefined : "wT:p2", failure);
     const claim = join(gitKey(cwd), "pawprint-writer.json");
     const bytes = readFileSync(claim, "utf8");
@@ -1155,6 +1155,7 @@ test("every failure from tab creation to post-prompt identity keeps the claim, w
     await assert.rejects(() => release(parent, cwd), /Post-start or uncertain writer claims stay held/, failure);
     assert.equal(readFileSync(claim, "utf8"), bytes, failure);
     assert.deepEqual(paneMutations(parent).map((call: string[]) => call[2]), mutations, failure);
+    assert.equal(parent.pi.execCalls.filter((call: string[]) => call.includes("worktree") && call.includes("add")).length, 1, failure);
     assert.equal(parent.pi.execCalls.some((call: string[]) => call.includes("close") || call.includes("remove")), false);
   }
 });
