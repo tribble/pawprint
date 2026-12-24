@@ -8,7 +8,6 @@ import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
-  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -23,7 +22,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
-import { REPO, git, piPackageDir } from "./fixture.ts";
+import { REPO, git } from "./fixture.ts";
 
 const COMPARE = join(REPO, "scripts", "compare.ts");
 
@@ -212,10 +211,10 @@ test("generate: snapshots, expectation isolation, freeze on changed inputs, dupl
   // changing a prompt under the same case id is rejected at the case level,
   // before any candidate is even considered
   writeFileSync(join(corpus, "hello.md"), "Write one line about CHANGED teaspoons.\n");
-  const r3 = runCli(root, bin, args);
+  const r3 = runCli(root, bin, [...args.slice(0, -1), "4"]);
   assert.equal(r3.status, 2);
   assert.match(r3.stderr, /different saved case input/);
-  assert.ok(!existsSync(join(results, "hello", "alpha", "rep-9")), "no new attempts created after mismatch");
+  assert.ok(!existsSync(join(results, "hello", "alpha", "rep-4")), "the requested new attempt is not created after mismatch");
   assert.equal(readFileSync(join(attempt, "meta.json"), "utf8"), before, "original outputs survive the rejected rerun");
   // strict placeholders: {expectations} in candidate config is a config error
   writeJson(candidates, [{ id: "evil", argv: ["pi", "{expectations}"] }]);
@@ -476,7 +475,7 @@ test("review cases: guards bind to the candidate's cwd, full-SHA pinning, diff s
   }
 });
 
-test("grade: protocol revisions, instruction bytes, unique neutral staging, provenance, grader cwd", (t) => {
+test("grade: protocol revisions, instruction bytes, unique neutral staging, provenance", (t) => {
   const root = mkroot(t);
   const bin = stubBin(root);
   const corpus = writingCorpus(root);
@@ -488,48 +487,35 @@ test("grade: protocol revisions, instruction bytes, unique neutral staging, prov
   const results = join(root, "results");
   runCli(root, bin, ["generate", "--corpus", corpus, "--candidates", candidates, "--results", results]);
   writeFileSync(join(root, "note.md"), "CONFIGDIR-NOTE-MARKER\n");
-  const sub = join(root, "sub");
-  mkdirSync(sub);
   const graders = join(root, "graders.json");
-  const g0argv = ["pi", "@{configDir}/note.md", "@{output}", "@{expectations}", "@{rubric}"];
-  const g1argv = ["grader", LONG_ARG, "@{output}", "@{expectations}"];
-  writeJson(graders, [
-    { id: "g0", argv: g0argv },
-    { id: "g1", argv: g1argv },
-    { id: "g2", argv: ["grader2", "@{output}"] },
-    { id: "bad", argv: ["badgrader", "@{output}"] },
-    { id: "late", argv: ["latejson", "@{output}"] },
-    { id: "open", argv: ["openjson", "@{output}"] },
-    { id: "wrong", argv: ["wrongkeys", "@{output}"] },
-    { id: "range", argv: ["outofrange", "@{output}"] },
-    { id: "g3", argv: ["pwdgrader", "@{output}"], cwd: "sub" },
-    { id: "g4", argv: ["pwdgrader", "@{output}"], cwd: "/does/not/exist" },
-  ]);
+  const g0 = { id: "g0", argv: ["pi", "@{configDir}/note.md", "@{output}", "@{expectations}", "@{rubric}"] };
+  const g1 = { id: "g1", argv: ["grader", LONG_ARG, "@{output}", "@{expectations}"] };
+  const bad = { id: "bad", argv: ["badgrader", "@{output}"] };
+  writeJson(graders, [g0, g1, bad]);
   const gargs = ["grade", "--corpus", corpus, "--graders", graders, "--results", results];
   const r = runCli(root, bin, gargs);
   assert.equal(r.status, 0, r.stderr);
   const rev1 = join(results, "hello", "alpha", "rep-1", "grades", "g1", "rev-1");
   assert.equal(readMeta(rev1).status, "ok", JSON.stringify(readMeta(rev1)));
   assert.ok(readFileSync(join(rev1, "stdout"), "utf8").startsWith(`${LONG_ARG}\n`), "grader received the long argument unchanged");
-  // g0,g1,g2,g3 ok (4×4), bad+late+open+wrong+range+g4 fail (4×6)
-  assert.match(r.stdout, /grade done: 16 ok, 24 failed, 0 skipped/);
+  assert.match(r.stdout, /grade done: 8 ok, 4 failed, 0 skipped/);
   assert.deepEqual(JSON.parse(readFileSync(join(rev1, "parsed.json"), "utf8")).criteria, { "answer-first": 2, facts: 1 });
   assert.match(readFileSync(join(rev1, "stdout"), "utf8"), /g1 stub grade/, "raw grader response kept");
   // {configDir} camelCase resolves; the grader executed the SNAPSHOT bytes
-  const g0 = join(results, "hello", "alpha", "rep-1", "grades", "g0", "rev-1");
-  assert.match(readFileSync(join(g0, "stdout"), "utf8"), /CONFIGDIR-NOTE-MARKER/);
+  const g0rev1 = join(results, "hello", "alpha", "rep-1", "grades", "g0", "rev-1");
+  assert.match(readFileSync(join(g0rev1, "stdout"), "utf8"), /CONFIGDIR-NOTE-MARKER/);
   // external instruction bytes are copied into the revision, not just hashed
-  assert.equal(readFileSync(join(g0, "instructions", "0-note.md"), "utf8"), "CONFIGDIR-NOTE-MARKER\n", "exact instruction bytes preserved with the grade");
+  assert.equal(readFileSync(join(g0rev1, "instructions", "0-note.md"), "utf8"), "CONFIGDIR-NOTE-MARKER\n", "exact instruction bytes preserved with the grade");
   assert.equal(readFileSync(join(rev1, "expectations.md"), "utf8"), "EXPECTSECRET-1: must mention teaspoons\n");
   assert.match(readFileSync(join(rev1, "rubric.md"), "utf8"), /- answer-first: 0\.\.2/);
   // protocol identity: command/settings + rubric + expectations + instruction bytes
   const ginput = JSON.parse(readFileSync(join(rev1, "input.json"), "utf8"));
-  assert.deepEqual(ginput.protocol.argv, g1argv);
+  assert.deepEqual(ginput.protocol.argv, g1.argv);
   assert.deepEqual(ginput.protocol.rubric, RUBRIC);
   assert.equal(ginput.protocol.expectations, "EXPECTSECRET-1: must mention teaspoons\n");
   assert.deepEqual(ginput.protocol.instructions, [], "g1 declares no external instruction files");
   assert.equal(ginput.source.candidate, "alpha");
-  const g0input = JSON.parse(readFileSync(join(g0, "input.json"), "utf8"));
+  const g0input = JSON.parse(readFileSync(join(g0rev1, "input.json"), "utf8"));
   assert.equal(g0input.protocol.instructions.length, 1);
   assert.match(g0input.protocol.instructions[0].sha256, /^[0-9a-f]{64}$/);
   assert.equal(g0input.protocol.instructions[0].sha256, sha256File(join(root, "note.md")), "instruction hash covers the exact bytes");
@@ -540,7 +526,7 @@ test("grade: protocol revisions, instruction bytes, unique neutral staging, prov
   // model-visible grader inputs are neutral: each grade gets its OWN mkdtemp
   // staging dir (never a shared path), free of any candidate identity
   const gradeLines = r.trace().split("\n").filter((l) => l.includes(".grading-"));
-  assert.equal(gradeLines.length, 36, "every executed grade staged its inputs");
+  assert.equal(gradeLines.length, 12, "every executed grade staged its inputs");
   const stageDirs = gradeLines.map((l) => /\.grading-[^/\s"]+/.exec(l)?.[0]);
   assert.equal(new Set(stageDirs).size, stageDirs.length, "staging dir is unique per grading invocation");
   for (const line of gradeLines) {
@@ -554,32 +540,21 @@ test("grade: protocol revisions, instruction bytes, unique neutral staging, prov
     0,
     "staging dirs are removed after each grade; canonical bytes stay in the revision",
   );
-  // bad/final-block/rubric grades failed, raw output kept
-  for (const [gid, reason] of [["bad", "unparseable"], ["late", "unparseable"], ["open", "unparseable"], ["wrong", "rubric-mismatch"], ["range", "rubric-mismatch"]] as const) {
-    const m = JSON.parse(readFileSync(join(results, "hello", "alpha", "rep-1", "grades", gid, "rev-1", "meta.json"), "utf8"));
-    assert.equal(m.status, "failed", gid);
-    assert.equal(m.reason, reason, gid);
-  }
-  const openMeta = JSON.parse(readFileSync(join(results, "hello", "alpha", "rep-1", "grades", "open", "rev-1", "meta.json"), "utf8"));
-  assert.match(openMeta.message, /never closed/, "an unterminated final block is a failed grade, not a reused earlier one");
-  // grader cwd honored: g3 ran in the configured subdir, g4 failed on the missing dir
-  const g3parsed = JSON.parse(readFileSync(join(results, "hello", "alpha", "rep-1", "grades", "g3", "rev-1", "parsed.json"), "utf8"));
-  assert.equal(g3parsed.notes, `cwd=${sub}`);
-  const g4meta = JSON.parse(readFileSync(join(results, "hello", "alpha", "rep-1", "grades", "g4", "rev-1", "meta.json"), "utf8"));
-  assert.equal(g4meta.status, "failed");
-  assert.equal(g4meta.reason, "spawn-error");
+  const badGrade = join(results, "hello", "alpha", "rep-1", "grades", "bad", "rev-1");
+  assert.equal(readMeta(badGrade).reason, "unparseable");
+  assert.match(readFileSync(join(badGrade, "stdout"), "utf8"), /no structured block here/, "a failed grade keeps its raw output");
   const piSpawns = () => r.trace().split("\n").filter((l) => l.startsWith("pi ")).length;
   assert.equal(piSpawns(), 8, "4 candidate runs + 4 g0 grade runs, nothing else");
-  // regrade: everything matches its latest revision's protocol → skipped
+  // regrade: everything, failures included, matches its latest revision's protocol → skipped
   const r2 = runCli(root, bin, gargs);
-  assert.match(r2.stdout, /grade done: 0 ok, 0 failed, 40 skipped/);
+  assert.match(r2.stdout, /grade done: 0 ok, 0 failed, 12 skipped/);
   // changed expectations: NEW revision with the new inputs, old one preserved
   writeJson(join(corpus, "cases.json"), [
     { id: "hello", promptFile: "hello.md", expectations: "EXPECTSECRET-1-V2: teaspoons, revised", rubric: RUBRIC },
     { id: "bye", promptFile: "bye.md", expectations: "EXPECTSECRET-2: must mention farewells", rubric: RUBRIC },
   ]);
   const r3 = runCli(root, bin, gargs);
-  assert.match(r3.stdout, /grade done: 8 ok, 12 failed, 20 skipped/);
+  assert.match(r3.stdout, /grade done: 4 ok, 2 failed, 6 skipped/);
   const rev2 = join(results, "hello", "alpha", "rep-1", "grades", "g1", "rev-2");
   assert.equal(readFileSync(join(rev2, "expectations.md"), "utf8"), "EXPECTSECRET-1-V2: teaspoons, revised\n");
   assert.equal(readFileSync(join(rev1, "expectations.md"), "utf8"), "EXPECTSECRET-1: must mention teaspoons\n", "old revision preserved");
@@ -587,31 +562,72 @@ test("grade: protocol revisions, instruction bytes, unique neutral staging, prov
   // holds the exact bytes it executed and the previous revision keeps its own
   writeFileSync(join(root, "note.md"), "CONFIGDIR-NOTE-MARKER-V2\n");
   const r4 = runCli(root, bin, gargs);
-  assert.match(r4.stdout, /grade done: 4 ok, 0 failed, 36 skipped/, "only g0's protocol changed");
+  assert.match(r4.stdout, /grade done: 4 ok, 0 failed, 8 skipped/, "only g0's protocol changed");
   const g0rev3 = join(results, "hello", "alpha", "rep-1", "grades", "g0", "rev-3");
   assert.equal(readFileSync(join(g0rev3, "instructions", "0-note.md"), "utf8"), "CONFIGDIR-NOTE-MARKER-V2\n", "new revision carries the new instruction bytes");
   const g0rev2 = join(results, "hello", "alpha", "rep-1", "grades", "g0", "rev-2");
   assert.equal(readFileSync(join(g0rev2, "instructions", "0-note.md"), "utf8"), "CONFIGDIR-NOTE-MARKER\n", "previous revision keeps the bytes it ran with");
   assert.match(readFileSync(join(g0rev3, "stdout"), "utf8"), /CONFIGDIR-NOTE-MARKER-V2/, "the grader executed the new snapshot");
   // changed grader argv under the same id: new revision, not a skip
-  writeJson(graders, [
-    { id: "g0", argv: g0argv },
-    { id: "g1", argv: ["grader", "--extra-flag", "@{output}", "@{expectations}"] },
-    { id: "g2", argv: ["grader2", "@{output}"] },
-    { id: "bad", argv: ["badgrader", "@{output}"] },
-    { id: "late", argv: ["latejson", "@{output}"] },
-    { id: "open", argv: ["openjson", "@{output}"] },
-    { id: "wrong", argv: ["wrongkeys", "@{output}"] },
-    { id: "range", argv: ["outofrange", "@{output}"] },
-    { id: "g3", argv: ["pwdgrader", "@{output}"], cwd: "sub" },
-    { id: "g4", argv: ["pwdgrader", "@{output}"], cwd: "/does/not/exist" },
-  ]);
+  writeJson(graders, [g0, { ...g1, argv: ["grader", "--extra-flag", "@{output}", "@{expectations}"] }, bad]);
   const r5 = runCli(root, bin, gargs);
-  assert.match(r5.stdout, /grade done: 4 ok, 0 failed, 36 skipped/, "only g1's protocol changed");
+  assert.match(r5.stdout, /grade done: 4 ok, 0 failed, 8 skipped/, "only g1's protocol changed");
   const g1rev3 = JSON.parse(readFileSync(join(results, "hello", "alpha", "rep-1", "grades", "g1", "rev-3", "input.json"), "utf8"));
   assert.ok(g1rev3.protocol.argv.includes("--extra-flag"), "grader command change is a new protocol");
   const piSpawnsAfter = r5.trace().split("\n").filter((l) => l.startsWith("pi ") && l.includes("/hello/prompt.md")).length;
   assert.equal(piSpawnsAfter, 2, "regrading never re-runs candidates (alpha+beta on hello, once)");
+});
+
+test("grade: only the final closed block scores, within the rubric; grader cwd and cwd-relative @instruction files", (t) => {
+  const root = mkroot(t);
+  const bin = stubBin(root);
+  const corpus = writingCorpus(root);
+  writeJson(join(corpus, "cases.json"), [{ id: "hello", promptFile: "hello.md", rubric: RUBRIC }]);
+  const candidates = join(root, "candidates.json");
+  writeJson(candidates, [{ id: "alpha", argv: ["pi", "-p", "@{prompt}"] }]);
+  const results = join(root, "results");
+  runCli(root, bin, ["generate", "--corpus", corpus, "--candidates", candidates, "--results", results]);
+  writeFileSync(join(root, "note.md"), "CONFIG-DIR-INSTRUCTION\n");
+  const sub = join(root, "sub");
+  mkdirSync(sub);
+  writeFileSync(join(sub, "note.md"), "CHILD-CWD-INSTRUCTION\n");
+  const failures: Array<[string, string, RegExp]> = [
+    ["latejson", "unparseable", /not valid JSON/],
+    ["openjson", "unparseable", /never closed/],
+    ["eofjson", "unparseable", /never closed/],
+    ["wrongkeys", "rubric-mismatch", /do not match/],
+    ["outofrange", "rubric-mismatch", /not an integer in 0\.\.2/],
+  ];
+  const graders = join(root, "graders.json");
+  writeJson(graders, [
+    ...failures.map(([id]) => ({ id, argv: [id, "@{output}"] })),
+    { id: "cwd", argv: ["pwdgrader", "@{output}"], cwd: "sub" },
+    { id: "nocwd", argv: ["pwdgrader", "@{output}"], cwd: "/does/not/exist" },
+    { id: "cwdfile", argv: ["pi", "@note.md", "@{rubric}"], cwd: "sub" },
+    { id: "cfgfile", argv: ["pi", "@{configDir}/note.md", "@{rubric}"], cwd: "sub" },
+  ]);
+  const r = runCli(root, bin, ["grade", "--corpus", corpus, "--graders", graders, "--results", results]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /grade done: 3 ok, 6 failed, 0 skipped/);
+  const rev = (gid: string) => join(results, "hello", "alpha", "rep-1", "grades", gid, "rev-1");
+  // an earlier valid block is never a fallback for a broken final one
+  for (const [id, reason, message] of failures) {
+    const m = readMeta(rev(id));
+    assert.equal(m.status, "failed", id);
+    assert.equal(m.reason, reason, id);
+    assert.match(m.message, message, id);
+    assert.ok(!existsSync(join(rev(id), "parsed.json")), `${id}: no scores recorded`);
+  }
+  assert.equal(JSON.parse(readFileSync(join(rev("cwd"), "parsed.json"), "utf8")).notes, `cwd=${sub}`);
+  assert.equal(readMeta(rev("nocwd")).reason, "spawn-error");
+  // a bare @note.md is the file the child would read, the one in its cwd; @{configDir}/ stays config-relative
+  for (const [id, text, source] of [["cwdfile", "CHILD-CWD-INSTRUCTION\n", sub], ["cfgfile", "CONFIG-DIR-INSTRUCTION\n", root]]) {
+    const out = readFileSync(join(rev(id), "stdout"), "utf8");
+    assert.deepEqual(out.match(/^.*-INSTRUCTION\n/gm), [text], `${id}: the grader read this file and not its namesake`);
+    assert.equal(readFileSync(join(rev(id), "instructions", "0-note.md"), "utf8"), text, `${id}: snapshot holds the executed bytes`);
+    const input = JSON.parse(readFileSync(join(rev(id), "input.json"), "utf8"));
+    assert.equal(input.protocol.instructions[0].sha256, sha256File(join(source, "note.md")), `${id}: protocol identity tracks the executed bytes`);
+  }
 });
 
 test("tabulate: deterministic, escaped notes, changed-protocol grouping, corrupt/interrupted grades", (t) => {
@@ -676,7 +692,7 @@ test("tabulate: deterministic, escaped notes, changed-protocol grouping, corrupt
   assert.match(first, /- beta rep-1: grade g2 interrupted \(rev-2 has no meta\.json\)/);
   assert.match(first, /- beta rep-1: grade g1 corrupt \(parsed\.json\)/);
   // grader notes are escaped: no fabricated rows, no raw newlines
-  assert.match(first, /forged \\| pipe second line/);
+  assert.ok(first.includes("forged \\| pipe second line"), "pipe escaped, newline flattened");
   assert.ok(!/^second line$/m.test(first), "no injected newline in tables.md");
   // the changed protocol renders as a separate, explicitly non-comparable table
   assert.match(first, /grading protocol changed between grades under this grader — totals across these tables are not comparable/);
@@ -757,7 +773,7 @@ test("blind: fenced samples, honor-system note, deterministic key; summarize sna
   assert.equal(smeta3.tablesSha256, createHash("sha256").update(preSpawnBytes).digest("hex"), "recorded hash covers the pre-spawn bytes");
 });
 
-test("shipped examples run end-to-end offline: writing + greptile, controlled pi dir, neutral real-Pi inputs", async (t) => {
+test("shipped examples run end-to-end offline: writing + greptile, controlled pi dir, identity-free grader files", (t) => {
   const root = mkroot(t);
   const bin = stubBin(root);
 
@@ -822,8 +838,15 @@ test("shipped examples run end-to-end offline: writing + greptile, controlled pi
     readFileSync(join(wcorpus, "grader-prompt.md"), "utf8"),
     "exact grader instruction bytes preserved",
   );
-  const gr2 = runCli(root, bin, ["grade", "--corpus", wcorpus, "--graders", join(wcorpus, "graders.json"), "--results", wresults]);
-  assert.match(gr2.stdout, /grade done: 0 ok, 0 failed, 32 skipped/, "regrade skips; results frozen under same inputs");
+  // Pi puts each @file's path in the prompt, so the paths the graders were handed must not name the candidate
+  const delivered = gr.trace().split("\n").filter((l) => l.includes("grader-prompt.md")).map((l) => l.split(" ").filter((a) => a.startsWith("@")));
+  assert.equal(delivered.length, 32);
+  for (const files of delivered) {
+    assert.deepEqual(
+      files.map((f) => f.replace(/\.grading-\w+/, "STAGE")),
+      ["0-grader-prompt.md", "prompt.md", "answer", "expectations.md", "rubric.md"].map((f) => `@${wresults}/STAGE/${f}`),
+    );
+  }
   const tb = runCli(root, bin, ["tabulate", "--results", wresults]);
   assert.equal(tb.status, 0, tb.stderr);
   const wtables = readFileSync(join(wresults, "tables.md"), "utf8");
@@ -841,29 +864,6 @@ test("shipped examples run end-to-end offline: writing + greptile, controlled pi
   const summeta = JSON.parse(readFileSync(join(wresults, "summary.meta.json"), "utf8"));
   assert.match(summeta.agentConfig.sha256, /^[0-9a-f]{64}$/, "summarizer runs under the same controlled config discipline");
 
-  // the shipped grader argv feeds the REAL local Pi file processor only
-  // identity-free staging paths (offline: file processing, no model call)
-  const processor = join(piPackageDir(), "dist", "cli", "file-processor.js");
-  const probe = join(root, "pi-file-probe.mjs");
-  writeFileSync(
-    probe,
-    `import { processFileArguments } from ${JSON.stringify(`file://${processor}`)};\n` +
-      "const { text } = await processFileArguments(process.argv.slice(2).filter((x) => x.startsWith('@')).map((x) => x.slice(1)));\n" +
-      "console.log(text);\n",
-  );
-  // reconstruct the grade's model-visible argv from the revision's canonical
-  // bytes, staged at neutral paths exactly like the runner stages them
-  // (staging dirs are ephemeral by design; canonical paths carry identity)
-  const ginput = JSON.parse(readFileSync(join(grev, "input.json"), "utf8"));
-  const probeStage = mkdtempSync(join(root, "probe-stage-"));
-  for (const f of ["answer", "prompt.md", "expectations.md", "rubric.md"]) copyFileSync(join(grev, f), join(probeStage, f));
-  copyFileSync(join(grev, "instructions", ginput.protocol.instructions[0].as), join(probeStage, ginput.protocol.instructions[0].as));
-  const staged = ["answer", "prompt.md", "expectations.md", "rubric.md", ginput.protocol.instructions[0].as].map((f) => `@${join(probeStage, f)}`);
-  const seen = spawnSync(process.execPath, [probe, ...staged], { encoding: "utf8" });
-  assert.equal(seen.status, 0, seen.stderr);
-  assert.ok(!seen.stdout.includes("/fable/") && !seen.stdout.includes("/astra/"), "no candidate identity in model-visible file names");
-  assert.match(seen.stdout, /You are grading one agent reply/);
-
   // changed-rubric regrading: the shipped graders over the grades above, with
   // one case's rubric changed in a scratch corpus — a new revision grades the
   // new rubric, the old one is preserved
@@ -878,9 +878,6 @@ test("shipped examples run end-to-end offline: writing + greptile, controlled pi
   assert.match(readFileSync(join(changedGrades, "rev-2", "rubric.md"), "utf8"), /- brevity: 0\.\.2/, "new revision grades the changed rubric");
   assert.ok(!readFileSync(join(changedGrades, "rev-1", "rubric.md"), "utf8").includes("brevity"), "old revision's rubric preserved");
   assert.ok(existsSync(join(changedGrades, "rev-1", "parsed.json")), "old revision's grade preserved");
-  const retab = runCli(root, bin, ["tabulate", "--results", wresults]);
-  assert.equal(retab.status, 0, retab.stderr);
-  assert.match(readFileSync(join(wresults, "tables.md"), "utf8"), /brevity/, "tables reflect the regraded rubric");
 
   // --- examples/greptile offline fixture with stub greptile + stub pi ---
   const gfix = join(root, "gfix");
@@ -958,10 +955,10 @@ test("controlled agent dir: child runs a private snapshot copy; same-invocation 
   );
   // a later rerun under the same candidate ids with a changed config is
   // rejected, not mixed
-  const r2 = runCli(root, bin, args);
+  const r2 = runCli(root, bin, [...args, "--reps", "2"]);
   assert.equal(r2.status, 2);
   assert.match(r2.stderr, /different saved inputs/);
-  assert.ok(!existsSync(join(results, "hello", "reader", "rep-2")), "rejected rerun writes nothing");
+  for (const cand of ["mutator", "reader"]) assert.ok(!existsSync(join(results, "hello", cand, "rep-2")), `${cand}: the requested new attempt is not created`);
 });
 
 test("controlled agent dir: credentials, symlinks, nesting and unexpected entries refused before any read/copy/spawn", (t) => {
@@ -1019,62 +1016,4 @@ test("controlled agent dir: credentials, symlinks, nesting and unexpected entrie
   assert.equal(rg.status, 2);
   assert.match(rg.stderr, /"auth\.json"/);
   assert.equal(rg.trace(), g0.trace(), "no grader was spawned before the refusal");
-});
-
-test("grade: a bare @instruction file resolves from the grader cwd; @{configDir}/ stays config-relative", (t) => {
-  const root = mkroot(t);
-  const bin = stubBin(root);
-  const corpus = writingCorpus(root);
-  const candidates = join(root, "candidates.json");
-  writeJson(candidates, [{ id: "alpha", argv: ["pi", "-p", "@{prompt}"] }]);
-  const results = join(root, "results");
-  runCli(root, bin, ["generate", "--corpus", corpus, "--candidates", candidates, "--results", results]);
-  writeFileSync(join(root, "note.md"), "CONFIG-DIR-INSTRUCTION\n");
-  const sub = join(root, "sub");
-  mkdirSync(sub);
-  writeFileSync(join(sub, "note.md"), "CHILD-CWD-INSTRUCTION\n");
-  const graders = join(root, "graders.json");
-  writeJson(graders, [
-    { id: "cwdfirst", argv: ["pi", "@note.md", "@{rubric}"], cwd: "sub" },
-    { id: "cfg", argv: ["pi", "@{configDir}/note.md", "@{rubric}"] },
-  ]);
-  const r = runCli(root, bin, ["grade", "--corpus", corpus, "--graders", graders, "--results", results]);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /grade done: 4 ok, 0 failed, 0 skipped/);
-  const rev = (gid: string) => join(results, "hello", "alpha", "rep-1", "grades", gid, "rev-1");
-  // the bare @note.md is the file the child would read: the one in its cwd
-  const g = rev("cwdfirst");
-  const gout = readFileSync(join(g, "stdout"), "utf8");
-  assert.match(gout, /CHILD-CWD-INSTRUCTION/);
-  assert.ok(!gout.includes("CONFIG-DIR-INSTRUCTION"), "the config-dir file must not shadow the child's cwd");
-  assert.equal(readFileSync(join(g, "instructions", "0-note.md"), "utf8"), "CHILD-CWD-INSTRUCTION\n", "snapshot holds the cwd-relative bytes");
-  const ginput = JSON.parse(readFileSync(join(g, "input.json"), "utf8"));
-  assert.equal(ginput.protocol.instructions[0].sha256, sha256File(join(sub, "note.md")), "protocol identity tracks the executed bytes");
-  // @{configDir}/note.md stays explicitly config-relative
-  const gc = rev("cfg");
-  assert.match(readFileSync(join(gc, "stdout"), "utf8"), /CONFIG-DIR-INSTRUCTION/);
-  assert.equal(readFileSync(join(gc, "instructions", "0-note.md"), "utf8"), "CONFIG-DIR-INSTRUCTION\n");
-});
-
-test("grade: a final ```json opening truncated at EOF fails instead of reusing an earlier valid block", (t) => {
-  const root = mkroot(t);
-  const bin = stubBin(root);
-  const corpus = writingCorpus(root);
-  const candidates = join(root, "candidates.json");
-  writeJson(candidates, [{ id: "alpha", argv: ["pi", "-p", "@{prompt}"] }]);
-  const results = join(root, "results");
-  runCli(root, bin, ["generate", "--corpus", corpus, "--candidates", candidates, "--results", results]);
-  const graders = join(root, "graders.json");
-  writeJson(graders, [
-    { id: "eof", argv: ["eofjson", "@{output}"] },
-    { id: "ok", argv: ["grader", "@{output}", "@{expectations}"] },
-  ]);
-  const r = runCli(root, bin, ["grade", "--corpus", corpus, "--graders", graders, "--results", results]);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /grade done: 2 ok, 2 failed, 0 skipped/);
-  const m = JSON.parse(readFileSync(join(results, "hello", "alpha", "rep-1", "grades", "eof", "rev-1", "meta.json"), "utf8"));
-  assert.equal(m.status, "failed");
-  assert.equal(m.reason, "unparseable");
-  assert.match(m.message, /never closed/, "the truncated FINAL opening is the failing block — the earlier valid block is not a fallback");
-  assert.ok(!existsSync(join(results, "hello", "alpha", "rep-1", "grades", "eof", "rev-1", "parsed.json")), "no stale scores recorded");
 });

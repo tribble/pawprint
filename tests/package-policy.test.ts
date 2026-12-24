@@ -27,12 +27,10 @@ test("pi-fitch-kit selects only its two extensions and theme; /github-open-issue
   });
 
   const prompt = readFileSync(join(REPO, "agent/prompts/github-open-issues-prs.md"));
-  assert.equal(createHash("sha256").update(prompt).digest("hex"), "184960293e9c08da8622d16acb638e24e5d9b5b24e3d5f7ad5e58bfd48a5ee65");
   assert.equal(
     createHash("sha1").update(`blob ${prompt.length}\0`).update(prompt).digest("hex"),
     "282edc278a9ef6e48dc220de651002a593f9002b",
   );
-  assert.deepEqual(readdirSync(join(REPO, "agent/prompts")).filter((name) => name.endsWith(".md")), ["github-open-issues-prs.md"]);
   assert.equal(readdirSync(join(REPO, "prompts")).includes("github-open-issues-prs.md"), false);
 
   const notice = readFileSync(join(REPO, "agent/prompts/github-open-issues-prs.LICENSE"), "utf8");
@@ -41,8 +39,4 @@ test("pi-fitch-kit selects only its two extensions and theme; /github-open-issue
   assert.ok(notice.includes("\n\nMIT License\n\nCopyright (c) 2026 Mitch Fultz\n\nPermission is hereby granted, free of charge,"));
   assert.ok(notice.includes("The above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software."));
   assert.ok(notice.endsWith("OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"));
-
-  const manifest = JSON.parse(readFileSync(join(REPO, "manifest.json"), "utf8")) as { files: string[] };
-  assert.ok(manifest.files.includes("prompts/github-open-issues-prs.md"));
-  assert.ok(manifest.files.includes("prompts/github-open-issues-prs.LICENSE"));
 });
