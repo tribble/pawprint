@@ -188,7 +188,8 @@ test("12. --only: exactly the named files (+ backup of a differing one); unknown
   mkdirSync(join(t, "configs"), { recursive: true });
   writeFileSync(join(t, "configs", "ws.json"), "// mine\n");
   const dry = runSetup(["--dry-run", "--target", t, "--only", "configs/ws.json", "cloak.json"]);
-  assert.equal((dry.match(/^DRY: cp -a /gm) ?? []).length, 3, "plan: one backup + two copies");
+  assert.match(dry, /^DRY: .*configs\/ws\.json\.bak-pawprint-/m, "plans the backup");
+  for (const f of ["configs/ws.json", "cloak.json"]) assert.ok(dry.includes(`imprinted:     ${join(t, f)}`), `plans ${f}`);
   assert.deepEqual([...manifest(t).keys()], ["configs/ws.json"], "dry-run wrote nothing");
 
   const r = spawnSetup(["--target", t, "--only", "configs/ws.json", "cloak.json"]);
@@ -203,36 +204,9 @@ test("12. --only: exactly the named files (+ backup of a differing one); unknown
   assert.ok(!r.stdout.includes("Manual steps remain") && r.stdout.includes("machine machinery: SKIPPED"));
 });
 
-test("12b. --only of settings.json/mcp.json shares the field-aware merge: managed win, unmanaged live values survive", () => {
-  const t = mktmp("t12b");
-  const srcSettings = JSON.parse(readFileSync(join(PRINT, "settings.json"), "utf8"));
-  const srcMcp = JSON.parse(readFileSync(join(PRINT, "mcp.json"), "utf8"));
-  writeFileSync(join(t, "settings.json"), JSON.stringify({
-    defaultModel: "live/other-model",
-    lastChangelogVersion: "999.0.0",
-    editorPaddingX: 9,
-  }));
-  writeFileSync(join(t, "mcp.json"), JSON.stringify({
-    mcpServers: {
-      "slack-workos": { url: "https://wrong.example/mcp", enabled: false },
-      "local-only": { command: "fake-server" },
-    },
-  }));
-  const r = spawnSetup(["--target", t, "--only", "settings.json", "mcp.json", "extensions/agent-browser-cli.ts"]);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stderr, /^settings\.json encodes tribble's own choices — read it before you keep it$/m);
-  const settings = JSON.parse(readFileSync(join(t, "settings.json"), "utf8"));
-  assert.equal(settings.defaultModel, srcSettings.defaultModel, "managed value wins");
-  assert.equal(settings.lastChangelogVersion, "999.0.0", "runtime stamp survives");
-  assert.equal(settings.editorPaddingX, 9, "live-only preference survives");
-  const mcp = JSON.parse(readFileSync(join(t, "mcp.json"), "utf8"));
-  assert.deepEqual(mcp.mcpServers["slack-workos"], { ...srcMcp.mcpServers["slack-workos"], enabled: false });
-  assert.deepEqual(mcp.mcpServers["local-only"], { command: "fake-server" }, "live-only server survives");
-});
-
 test("12i. the browser binding lands before settings.json selects its wrapper: a refused binding keeps the old settings; --only enforces it in any order", () => {
   const ext = "extensions/agent-browser-cli.ts";
-  const oldSettings = JSON.stringify({ packages: ["git:github.com/fitchmultz/pi-agent-browser-native@old-pin"] });
+  const oldSettings = JSON.stringify({ editorPaddingX: 9, packages: ["git:github.com/fitchmultz/pi-agent-browser-native@old-pin"] });
   const blocked = () => {   // a directory where the binding goes: imprint_copy refuses it
     const t = join(mktmp("t12i"), "agent");
     mkdirSync(join(t, ext), { recursive: true });
@@ -262,14 +236,19 @@ test("12i. the browser binding lands before settings.json selects its wrapper: a
   mkdirSync(join(t, "extensions"));
   writeFileSync(join(t, ext), "// another binding\n");
   assert.equal(spawnSetup(["--target", t, "--only", "settings.json"]).status, 2, "a different binding does not count");
-  writeFileSync(join(t, ext), readFileSync(join(PRINT, ext)));
-  const r = spawnSetup(["--target", t, "--only", "settings.json"]);
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(
-    JSON.parse(readFileSync(join(t, "settings.json"), "utf8")).packages,
-    JSON.parse(readFileSync(join(PRINT, "settings.json"), "utf8")).packages,
-    "applied once the exact binding is present",
-  );
+
+  // selected together: all three land, both JSON files through apply-config's merge (apply.test.ts holds its rules)
+  writeFileSync(join(t, "mcp.json"), JSON.stringify({ mcpServers: { "local-only": { command: "fake-server" } } }));
+  const all = spawnSetup(["--target", t, "--only", "settings.json", "mcp.json", ext]);
+  assert.equal(all.status, 0, all.stderr);
+  const [settings, mcp, printed] = [join(t, "settings.json"), join(t, "mcp.json"), join(PRINT, "settings.json")].map((f) => JSON.parse(readFileSync(f, "utf8")));
+  assert.deepEqual([settings.packages, settings.editorPaddingX], [printed.packages, 9], "managed value wins, live-only preference survives");
+  assert.ok(mcp.mcpServers["slack-workos"] && mcp.mcpServers["local-only"], "source servers added, live-only server survives");
+  assert.deepEqual(readFileSync(join(t, ext)), readFileSync(join(PRINT, ext)));
+  // now the exact binding is present, settings.json alone is accepted
+  const alone = spawnSetup(["--target", t, "--only", "settings.json"]);
+  assert.equal(alone.status, 0, alone.stderr);
+  assert.match(alone.stdout, /^unchanged: .*settings\.json$/m);
 });
 
 test("13. no selector: bare setup.sh refuses (exit 2, pointer on stderr, target untouched); selector combos are refused too", () => {
@@ -365,7 +344,7 @@ exit 0
     CLOUDFLARE_GATEWAY_ID: "y",
     // deliberately NO PAWPRINT_PI_PKG: the apply must resolve via the bootstrap's install
   };
-  const r = spawnSync("bash", [join(FLOW, "setup.sh"), "--all"], { encoding: "utf8", env });
+  const r = spawnSync("bash", [join(INSTALL, "setup.sh"), "--all"], { encoding: "utf8", env });
   assert.equal(r.status, 0, `stderr: ${r.stderr}\nstdout: ${r.stdout}`);
   const t = readFileSync(trace, "utf8");
   const lines = t.split("\n");
@@ -374,13 +353,7 @@ exit 0
   assert.ok(npmInstall >= 0, "bootstrap installed pi");
   assert.ok(firstPiInstall > npmInstall, "package installs run after the bootstrap");
   const settings = JSON.parse(readFileSync(join(live, "agent", "settings.json"), "utf8"));
-  const srcPackages = JSON.parse(readFileSync(join(FLOW, "agent", "settings.json"), "utf8")).packages;
-  assert.deepEqual(settings.packages, srcPackages, "settings applied — resolved the bootstrapped package without PAWPRINT_PI_PKG or mise");
-  assert.deepEqual(
-    lines.filter((l) => l.startsWith("pi install ")),
-    srcPackages.map((p: string | { source: string }) => `pi install ${typeof p === "string" ? p : p.source} --no-approve`),
-    "--all installs every applied source, in declared order, into the preexisting clone",
-  );
+  assert.deepEqual(settings.packages, installSources, "settings applied — resolved the bootstrapped package without PAWPRINT_PI_PKG or mise");
   assert.equal(readFileSync(join(live, "agent", "auth.json"), "utf8"), "LIVE-AUTH\n");
 });
 
@@ -454,7 +427,7 @@ function fakeCli(home: string, trace: string, version = AB_VERSION, code = 0) {
 }
 const srcPackageEntries: (string | { source: string })[] = JSON.parse(readFileSync(join(PRINT, "settings.json"), "utf8")).packages;
 const srcPackageSources = srcPackageEntries.map((p) => (typeof p === "string" ? p : p.source));
-// 6b and 6c install the real package list; the cases after them need only a source whose install
+// 6c installs the real package list; the other install cases need only a source whose install
 // can fail (pi-stash) with one before and one after it, and no file but the settings naming them.
 const INSTALL = flowFixture(new Set(["settings.json"]));
 const installSources = srcPackageSources.filter((s) => /\/pawprint$|\/pi-stash@|\/pi-answer@/.test(s));

@@ -21,6 +21,11 @@ type Json = Record<string, any>;
 const srcSettings: Json = JSON.parse(readFileSync(join(SRC, "settings.json"), "utf8"));
 const srcMcp: Json = JSON.parse(readFileSync(join(SRC, "mcp.json"), "utf8"));
 
+// The child envs below spread process.env: an ambient target could reach a real dir, and an
+// inherited GIT_CONFIG or GIT_WORK_TREE outranks the scratch GIT_DIR.
+delete process.env.PAWPRINT_TARGET;
+for (const name of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).trim().split("\n")) delete process.env[name];
+
 // setup.sh wires core.hooksPath into the checkout it runs from; GIT_DIR sends
 // that write to a scratch repo so tests never touch this checkout's .git/config.
 const GIT_DIR = mktmp("gitdir");
@@ -99,7 +104,7 @@ test("apply: managed values win, runtime/unmanaged survive, sentinels intact, se
   );
   assert.deepEqual(settings.enabledModels, srcSettings.enabledModels);
   // runtime bookkeeping and unmanaged live values survive, at any depth
-  assert.equal(settings.lastChangelogVersion, "999.0.0", "runtime stamp not source-managed");
+  assert.equal(settings.lastChangelogVersion, "999.0.0");
   assert.equal(settings.deviceId, "synthetic-device-123");
   assert.equal(settings.editorPaddingX, 9);
   assert.equal(settings.retry.provider.liveOnlyMs, 7);
@@ -144,6 +149,17 @@ const SETTINGS = join(SRC, "settings.json");
 const MCP = join(SRC, "mcp.json");
 const runDirect = (args: string[]) =>
   spawnSync("node", [SCRIPT, ...args], { encoding: "utf8", env: { ...process.env, PAWPRINT_PI_PKG: piPackageDir() } });
+
+test("runtime-owned keys in the source are never applied: a live value stays, an absent one stays absent", () => {
+  const dir = mktmp("runtime-owned");
+  const src = join(dir, "src-settings.json");
+  const dst = join(dir, "settings.json");
+  writeFileSync(src, JSON.stringify({ theme: "source", lastChangelogVersion: "1.0.0", deviceId: "source-device", trackingId: "source-tracking" }));
+  writeFileSync(dst, JSON.stringify({ theme: "live", lastChangelogVersion: "999.0.0", deviceId: "live-device" }));
+  const r = runDirect(["settings", src, dst]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(dst, "utf8")), { theme: "source", lastChangelogVersion: "999.0.0", deviceId: "live-device" });
+});
 
 test("unsafe target shapes are refused before any read or write", () => {
   const live = join(mktmp("guard"), "agent");

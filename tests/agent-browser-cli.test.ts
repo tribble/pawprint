@@ -19,6 +19,14 @@ const help = missingCliHelp(expected, join(REPO, "agent"));
 const missingNote = `warning: ${help}`;
 const overrideHelp = (bin: string) => `agent-browser CLI missing at ${bin}, set by PI_AGENT_BROWSER_BIN. Fix that path, or unset PI_AGENT_BROWSER_BIN to use pawprint's pinned CLI.`;
 
+/** The path agentBrowserBin binds under /a on another platform. */
+function binOn(platform: string, arch: string) {
+  const saved = { platform: process.platform, arch: process.arch };
+  const pose = (as: object) => { for (const [k, value] of Object.entries(as)) Object.defineProperty(process, k, { ...Object.getOwnPropertyDescriptor(process, k), value }); };
+  pose({ platform, arch });
+  try { return agentBrowserBin("/a"); } finally { pose(saved); }
+}
+
 async function boot(env: Partial<Record<(typeof KEYS)[number], string>>) {
   const saved = KEYS.map((k) => [k, process.env[k]] as const);
   for (const k of KEYS) delete process.env[k];
@@ -35,17 +43,14 @@ async function boot(env: Partial<Record<(typeof KEYS)[number], string>>) {
 }
 
 test("defaults: ephemeral mode and the pinned platform package in the agent dir's pawprint clone; a missing binary stays bound and warns", async () => {
-  const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
-  const name = /node_modules\/(@agent-browser\/cli-[^/]+)\/bin\/agent-browser$/.exec(expected)?.[1];
   assert.ok(expected.startsWith(join(REPO, "agent", "git", "github.com", "tribble", "pawprint", "node_modules", "@agent-browser")), expected);
-  if (["darwin", "linux"].includes(process.platform)) assert.ok(name !== undefined && name in pkg.optionalDependencies, `${name} is a pinned package`);
   const missing = await boot({});
   assert.equal(missing.bin, expected);
   assert.equal(missing.mode, "ephemeral");
   assert.deepEqual(missing.notes, [missingNote]);
 });
 
-test("the CLI pins are the exact supported upstream platform packages, locked with integrity and no install script", () => {
+test("each supported platform binds its own exact upstream package, pinned and locked with integrity and no install script", () => {
   const pkg = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8"));
   const lock = JSON.parse(readFileSync(join(REPO, "package-lock.json"), "utf8"));
   const pins: Record<string, string> = pkg.optionalDependencies;
@@ -61,6 +66,7 @@ test("the CLI pins are the exact supported upstream platform packages, locked wi
     assert.equal(entry.resolved, `https://registry.npmjs.org/@agent-browser/cli-${key}/-/cli-${key}-${entry.version}.tgz`);
     assert.match(entry.integrity, /^sha512-/);
     assert.deepEqual([entry.optional, entry.os, entry.cpu, entry.libc, entry.hasInstallScript], [true, [os], [cpu], libc && [libc], undefined], key);
+    assert.equal(binOn(os!, cpu!), `/a/git/github.com/tribble/pawprint/node_modules/@agent-browser/cli-${key}/bin/agent-browser`);
   }
 });
 
