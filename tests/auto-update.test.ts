@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setAgentDir } from "./stubs/pi-coding-agent.mjs";
@@ -30,18 +30,23 @@ function setup(lastRun?: string, lastPackagesReview: string | null = now()) {
 }
 const state = (dir: string) => JSON.parse(readFileSync(join(dir, ".auto-update.json"), "utf8"));
 
-test("session_start runs no update: no subprocess, no lock, no state write, even when one is overdue", async () => {
-  const dir = setup(daysAgo(2));
-  const before = readFileSync(join(dir, ".auto-update.json"), "utf8");
-  const ext = await freshExtension(dir);
-  // Subprocesses never finish, so a lock taken around update work would still be held below.
-  const pi = makePi({ execImpl: () => new Promise(() => {}) });
-  ext(pi);
-  await pi.emit("session_start", {}, makeCtx());
-  await new Promise((r) => setImmediate(r)); // let detached work start
-  assert.deepEqual(pi.execCalls, []);
-  assert.deepEqual(readdirSync(dir), [".auto-update.json"], "no lock file");
-  assert.equal(readFileSync(join(dir, ".auto-update.json"), "utf8"), before);
+test("session_start runs no update: no subprocess, no lock, no state write, fresh or overdue", async () => {
+  for (const lastRun of [now(), daysAgo(2)]) {
+    const dir = setup(lastRun);
+    const before = readFileSync(join(dir, ".auto-update.json"), "utf8");
+    const ext = await freshExtension(dir);
+    const pi = makePi({ execImpl: () => new Promise(() => {}) });
+    ext(pi);
+    // Creating or removing any entry stamps the directory with the current time, so even a lock already released shows.
+    utimesSync(dir, 0, 0);
+    await pi.emit("session_start", {}, makeCtx());
+    // Let detached file work finish too.
+    do await new Promise((r) => setImmediate(r)); while (process.getActiveResourcesInfo().some((r) => r.startsWith("FSReq")));
+    assert.deepEqual(pi.execCalls, []);
+    assert.equal(statSync(dir).mtimeMs, 0, "no lock file, not even briefly");
+    assert.deepEqual(readdirSync(dir), [".auto-update.json"]);
+    assert.equal(readFileSync(join(dir, ".auto-update.json"), "utf8"), before);
+  }
 });
 
 test("/update: extension change triggers reload; clean run does not", async () => {

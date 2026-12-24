@@ -18,7 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test from "node:test";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
@@ -39,13 +39,15 @@ function mkroot(t: TestContext): string {
 // The pi stub serves every pi role (candidate, grader, summarizer): it echoes
 // every @file it is handed, reports the controlled agent dir it was given, and
 // when one of the files is a rubric.md it also emits a valid grade block
-// scoring every rubric criterion at maximum.
+// scoring every rubric criterion at maximum. $FAKE_TRACE.files keeps its @file
+// arguments whole: each ends in a NUL, and one more NUL ends the invocation.
 const PI_STUB =
   "#!/bin/sh\n" +
   'echo "$(basename "$0") $*" >> "$FAKE_TRACE"\n' +
   '[ -n "${PI_CODING_AGENT_DIR:-}" ] && echo "AGENTDIR=$PI_CODING_AGENT_DIR"\n' +
   "rub=\n" +
-  'for a in "$@"; do case "$a" in @*) f="${a#@}"; cat "$f"; case "$f" in */rubric.md) rub="$f" ;; esac ;; esac; done\n' +
+  'for a in "$@"; do case "$a" in @*) printf "%s\\0" "$a" >> "$FAKE_TRACE.files"; f="${a#@}"; cat "$f"; case "$f" in */rubric.md) rub="$f" ;; esac ;; esac; done\n' +
+  'printf "\\0" >> "$FAKE_TRACE.files"\n' +
   'if [ -n "$rub" ]; then\n' +
   '  crits=$(sed -n \'s/^- \\([a-z0-9-]*\\): 0\\.\\.[0-9]*$/"\\1": 2/p\' "$rub" | paste -sd, -)\n' +
   '  printf \'```json\\n{"criteria": {%s}, "notes": "stub grade"}\\n```\\n\' "$crits"\n' +
@@ -822,7 +824,7 @@ test("shipped examples run end-to-end offline: writing + greptile, controlled pi
     "non-secret effective pi config captured with the run",
   );
   const out1 = readFileSync(join(attempt1, "stdout"), "utf8");
-  assert.match(out1, /AGENTDIR=\S*\.agent-run-/, "child executed a private per-process copy of the controlled config");
+  assert.match(out1, /AGENTDIR=.*\.agent-run-/, "child executed a private per-process copy of the controlled config");
   assert.ok(!out1.includes("examples/pi-agent"), "the child never touches the mutable source dir");
   const meta1 = readMeta(attempt1);
   assert.equal(meta1.env.PI_CODING_AGENT_DIR, join(REPO, "examples", "pi-agent"), "recorded env keeps the logical source path, not the ephemeral runtime dir");
@@ -839,12 +841,12 @@ test("shipped examples run end-to-end offline: writing + greptile, controlled pi
     "exact grader instruction bytes preserved",
   );
   // Pi puts each @file's path in the prompt, so the paths the graders were handed must not name the candidate
-  const delivered = gr.trace().split("\n").filter((l) => l.includes("grader-prompt.md")).map((l) => l.split(" ").filter((a) => a.startsWith("@")));
+  const delivered = readFileSync(join(root, "trace.files"), "utf8").split("\0\0").map((call) => call.split("\0")).filter((files) => files.some((f) => f.endsWith("grader-prompt.md")));
   assert.equal(delivered.length, 32);
   for (const files of delivered) {
     assert.deepEqual(
-      files.map((f) => f.replace(/\.grading-\w+/, "STAGE")),
-      ["0-grader-prompt.md", "prompt.md", "answer", "expectations.md", "rubric.md"].map((f) => `@${wresults}/STAGE/${f}`),
+      files.map((f) => relative(wresults, f.slice(1)).replace(/^\.grading-\w+/, "STAGE")),
+      ["0-grader-prompt.md", "prompt.md", "answer", "expectations.md", "rubric.md"].map((f) => `STAGE/${f}`),
     );
   }
   const tb = runCli(root, bin, ["tabulate", "--results", wresults]);
