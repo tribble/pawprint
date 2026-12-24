@@ -7,10 +7,13 @@
 // command, so a failed check stops the sequence before the mv.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { REPO, git, manifest, mktmp } from "./fixture.ts";
+
+// Every git call below inherits process.env: an inherited GIT_DIR or GIT_WORK_TREE outranks `git -C`.
+for (const name of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).trim().split("\n")) delete process.env[name];
 
 // --- the documented commands (README.md "Retiring the worktree") ------------
 const MIGRATE = `set -e
@@ -222,7 +225,8 @@ test("migration completion frees main without touching live files or unrelated w
   const unrelated = join(mktmp("mig"), "task");
   git(repo, "worktree", "add", "-qb", "task", unrelated);
   const files = manifest(join(live, "agent"));
-  const admin = readFileSync(join(live, ".git"), "utf8").trim().replace(/^gitdir: /, "");
+  const pointer = readFileSync(join(live, ".git"), "utf8");
+  const admin = pointer.trim().replace(/^gitdir: /, "");
   const mig = runBlock(MIGRATE, live, repo);
   assert.equal(mig.status, 0, mig.stderr);
   const dryRun = runBlock(UNLOCK, live, repo);
@@ -239,4 +243,8 @@ test("migration completion frees main without touching live files or unrelated w
   assert.ok(!existsSync(join(live, ".git")), "live remains plain");
 
   assert.notEqual(runBlock(ROLLBACK, live, repo).status, 0, "rollback reports failure once the entry is pruned");
+  assert.equal(readFileSync(join(live, ".git"), "utf8"), pointer, "the gitfile was renamed back: only the pruned entry is missing");
+  assert.notEqual(runBlock('git -C "$CLONE" worktree repair "$LIVE"', live, repo).status, 0, "repair cannot recreate the pruned entry");
+  assert.notEqual(runBlock('git -C "$LIVE" status', live, repo).status, 0, "still not a worktree");
+  assert.ok(!git(repo, "worktree", "list").includes(live), "no admin entry came back");
 });

@@ -9,6 +9,9 @@ import { cpSync, linkSync, mkdirSync, writeFileSync, readFileSync, copyFileSync,
 import { dirname, join } from "node:path";
 import { REPO, fixtureFiles, git, mktmp, piPackageDir, setupAll } from "./fixture.ts";
 
+// Every child env below spreads process.env: an inherited GIT_DIR or GIT_WORK_TREE outranks `git -C`.
+for (const name of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).trim().split("\n")) delete process.env[name];
+
 const ENV_OK = {
   ...process.env,
   PAWPRINT_PI_PKG: piPackageDir(),
@@ -99,17 +102,21 @@ test("real deploy → green; changed managed values and missing/differing files 
   assert.ok(JSON.parse(readFileSync(mcpPath, "utf8")).mcpServers["local-only"], "live-only server kept");
 });
 
-test("a git-linked target fails naming the migration, however the target is spelled", () => {
+test("a git-linked target (gitfile or .git directory) fails naming the migration, however the target is spelled", () => {
   const { repo, root, agent } = smallPrint();
   const clean = validate(repo, agent);
   assert.equal(clean.status, 0, `the small print audits green: ${clean.stderr}${clean.stdout}`);
-  writeFileSync(join(root, ".git"), "gitdir: /elsewhere\n");
-  // string concatenation, not path.join: join() would normalize the aliases away
-  for (const spelling of [agent, `${agent}/.`, `${agent}/`]) {
+  const refused = (spelling: string) => {
     const r = validate(repo, spelling);
     assert.equal(r.status, 1, spelling);
     assert.deepEqual(problems(r.stdout).map((l) => l.replace(/^(live GIT-LINKED: ).*(retire the worktree metadata).*/, "$1$2")), ["live GIT-LINKED: retire the worktree metadata"], spelling);
-  }
+  };
+  writeFileSync(join(root, ".git"), "gitdir: /elsewhere\n");
+  // string concatenation, not path.join: join() would normalize the aliases away
+  for (const spelling of [agent, `${agent}/.`, `${agent}/`]) refused(spelling);
+  rmSync(join(root, ".git"));
+  mkdirSync(join(root, ".git"));   // a full repo, not a linked worktree
+  refused(agent);
 });
 
 test("an empty or '..' --target is refused before any audit runs", () => {
