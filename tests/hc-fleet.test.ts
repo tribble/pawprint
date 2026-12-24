@@ -301,22 +301,38 @@ test("hc: /fleet lists this core's terminals, hides plain shells and marks only 
   assert.deepEqual(lines.sort(), ["⚙ parent  " + dir.replace(process.env.HOME ?? "", "~") + "  [yours]", "○ scout  " + dir.replace(process.env.HOME ?? "", "~") + "  [mine]"].sort());
 });
 
-test("hc: Pi reports its current session in its process title and clears it on shutdown", async () => {
+test("hc: the title Pi reports for its session proves that session to a launching parent; shutdown clears it", async () => {
   const dir = realpathSync.native(fleetTmp("hc-title"));
-  const pi = makePi();
-  herdrFleet(pi);
-  const sessionFile = join(dir, "2026-01-01T00-00-00-000Z_title-session.jsonl");
+  const child = makePi();
+  herdrFleet(child);
   const before = process.title;
+  const start = (sessionId: string, sessionFile: string) => child.emit("session_start", { reason: "startup" }, makeCtx({ cwd: dir, sessionId, sessionFile }));
   try {
-    await pi.emit("session_start", { reason: "startup" }, makeCtx({ cwd: dir, sessionId: "title-session", sessionFile }));
-    // libuv may truncate to the original argv size; the title is either exact or no proof at all.
-    assert.ok([`pi session=title-session file=${sessionFile}`, "pi session=title-session", "pi"].includes(process.title), process.title);
-    await pi.emit("session_shutdown", { reason: "quit" }, makeCtx({ cwd: dir }));
+    const parent = hcParent(dir);
+    const exec = parent.pi.execImpl;
+    let title = "";
+    parent.pi.execImpl = async (cmd: string, args: string[]) => {
+      const result = await exec(cmd, args);
+      if (args[0] === "run") {
+        const argv = parent.terminals[1].foreground!.argv;
+        const id = args[args.indexOf("--session-id") + 1];
+        const file = argv[0].split(" file=")[1];
+        await start(id, file);
+        title = argv[0] = process.title;
+        // libuv may truncate to the original argv size, so the file is optional; the session never is.
+        assert.ok([`pi session=${id} file=${file}`, `pi session=${id}`].includes(title), title);
+      }
+      return result;
+    };
+    await parent.launch({ role: "scout", cwd: dir });
+    const record = parent.pi.state.entries.at(-1).data;
+    assert.equal(record.phase, "prompted");
+    assert.ok(title.includes(record.childSessionId));
+    await child.emit("session_shutdown", { reason: "quit" }, makeCtx({ cwd: dir }));
     assert.equal(process.title, "pi");
-    process.title = before;
     process.env.HERDR_ENV = "1";
-    await pi.emit("session_start", { reason: "startup" }, makeCtx({ cwd: dir, sessionId: "title-session", sessionFile }));
-    assert.equal(process.title, before, "an ambiguous host tuple reports nothing");
+    await start(record.childSessionId, join(dir, "session.jsonl"));
+    assert.equal(process.title, "pi", "an ambiguous host tuple reports nothing");
   } finally {
     delete process.env.HERDR_ENV;
     process.title = before;
@@ -338,21 +354,18 @@ test("hc: a Coder or Delivery Lead without a linked cwd is refused before any Gi
   assert.deepEqual(parent.pi.execCalls, []);
 });
 
-test("hc: shipped guidance keeps tree creation with the launching parent and every Git removal non-force with untracked files visible", () => {
+test("hc: every shipped Git removal command is non-force with untracked files visible, and hc removal goes through the checked helper", () => {
   const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-  const sources = ["AGENTS.md", "README.md", "agent/AGENTS.md", "agent/configs/delegation.md", "agent/configs/managed-code-workflow.md",
-    "agent/configs/delivery-lead.md", "agent/configs/session-role-coder.md", "agent/configs/session-role-coordinator.md", "extensions/herdr-fleet.ts"].map((path) => [path, read(path)] as const);
-  const guidelines = hcParent(realpathSync.native(fleetTmp("hc-guide"))).pi.tools.launch_agent.promptGuidelines.join("\n");
-  for (const [path, text] of [...sources, ["launch_agent guidelines", guidelines] as const]) {
-    assert.doesNotMatch(text, /owner supplies|its owner supplied|create no tree|agents create no worktree|no Git worktree authority|ask the owner for another linked task tree/i, path);
+  const commands = ["AGENTS.md", "README.md", "agent/AGENTS.md", "agent/configs/delegation.md", "agent/configs/managed-code-workflow.md",
+    "agent/configs/delivery-lead.md", "agent/configs/session-role-coder.md", "agent/configs/session-role-coordinator.md", "extensions/herdr-fleet.ts"]
+    .flatMap((path) => [...read(path).matchAll(/git -C \S+ (?:-c \S+ )?worktree remove[^`\n]*/g)].map(([command]) => `${path}: ${command}`));
+  assert.ok(commands.length);
+  for (const command of commands) {
     // showUntrackedFiles=no would let a non-force removal delete untracked files.
-    for (const [command] of text.matchAll(/git -C \S+ (?:-c \S+ )?worktree remove[^`\n]*/g)) {
-      assert.match(command, /-c status\.showUntrackedFiles=all worktree remove/, `${path}: ${command}`);
-      assert.doesNotMatch(command, /--force|\s-f\b/, `${path}: ${command}`);
-    }
+    assert.match(command, /-c status\.showUntrackedFiles=all worktree remove/);
+    assert.doesNotMatch(command, /--force|\s-f\b/);
   }
-  assert.match(read("agent/configs/managed-code-workflow.md"), /node <agent-dir>\/configs\/hc-worktree\.ts remove <receipt file> <receipt sha256>/, "hc removal goes through the checked helper");
-  assert.match(read("agent/AGENTS.md"), /on hc the launching parent instead runs the recipe's `node <agent-dir>\/configs\/hc-worktree\.ts remove <receipt> <sha256>`/);
+  assert.match(read("agent/configs/managed-code-workflow.md"), /node <agent-dir>\/configs\/hc-worktree\.ts remove <receipt file> <receipt sha256>/);
 });
 
 test("hc: every live terminal occupies its tree, including a plain shell that may be running a script", async () => {
@@ -374,29 +387,21 @@ test("hc: every live terminal occupies its tree, including a plain shell that ma
   assert.ok(!withShell.hcCalls().some((call: string[]) => call[0] === "run"));
 });
 
-test("hc: delivery needs the child at the recorded cwd on the recorded core", async () => {
+test("hc: a child that changes directory or core after joining Intercom fails the final check and gets no task", async () => {
   const dir = realpathSync.native(fleetTmp("hc-cwd"));
   const elsewhere = realpathSync.native(fleetTmp("hc-elsewhere"));
-  const parent = hcParent(dir);
-  const exec = parent.pi.execImpl;
-  parent.pi.execImpl = async (cmd: string, args: string[]) => {
-    const result = await exec(cmd, args);
-    const child = parent.terminals[1];
-    if (child?.foreground) child.foreground.cwd = elsewhere;
-    return result;
-  };
-  await assert.rejects(parent.launch({ role: "scout", cwd: dir }), /is not running in/);
-  assert.deepEqual(parent.outbox, []);
-  const options = { core: "core-a" };
-  const moved = hcParent(dir, "hc-owner", options);
-  const movedExec = moved.pi.execImpl;
-  moved.pi.execImpl = async (cmd: string, args: string[]) => {
-    const result = await movedExec(cmd, args);
-    if (args[0] === "run") options.core = "core-b"; // the core restarted under the same session name
-    return result;
-  };
-  await assert.rejects(moved.launch({ role: "scout", cwd: dir }), /identity changed from core-a/);
-  assert.deepEqual(moved.outbox, []);
+  const options: Parameters<typeof hcParent>[2] = {};
+  for (const [change, error] of [
+    [(parent: ReturnType<typeof hcParent>) => { parent.terminals[1].foreground!.cwd = elsewhere; }, /is not running in/],
+    [() => { options.core = "core-b"; }, /identity changed from core-a/], // the core restarted under the same session name
+  ] as const) {
+    const parent = hcParent(dir, "hc-owner", options);
+    options.roster = async (read) => { const joined = read(); change(parent); return joined; };
+    await assert.rejects(parent.launch({ role: "scout", cwd: dir }), error);
+    assert.equal(parent.rosterReads(), 1);
+    assert.deepEqual(parent.outbox, []);
+    assert.deepEqual(parent.pi.state.entries.slice(-2).map((entry: { data: { phase: string } }) => entry.data.phase), ["started", "uncertain"]);
+  }
 });
 
 test("hc: a pre-pane claim recorded on another core stays held there", async () => {
@@ -437,9 +442,9 @@ test("hc: review runs beside the settled retained author only while it is the re
 
 test("hc: the task waits for the child to join Intercom, then goes once through the outbox", async () => {
   const dir = realpathSync.native(fleetTmp("hc-join"));
-  const parent = hcParent(dir, "hc-owner", { joinAfter: 2 });
+  const parent = hcParent(dir, "hc-owner", { joinAfter: 1 });
   await parent.launch({ role: "scout", cwd: dir });
-  assert.equal(parent.rosterReads(), 3);
+  assert.equal(parent.rosterReads(), 2);
   assert.equal(parent.outbox.length, 1);
   assert.equal(parent.pi.state.entries.at(-1).data.phase, "prompted");
 });

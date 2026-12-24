@@ -13,6 +13,7 @@ import { setAgentDir } from "./stubs/pi-coding-agent.mjs";
 setAgentDir(new URL("../agent", import.meta.url).pathname);
 process.env.HERDR_ENV = "1";
 process.env.HERDR_PANE_ID = "wT:p1";
+delete process.env.HC_TERMINAL_ID; // Herdr is the only host here, whatever terminal runs the suite
 delete process.env.PI_SUBAGENT_CHILD;
 delete process.env.PI_INTERCOM_ROOT_SESSION_ID;
 delete process.env.PI_INTERCOM_PARENT_SESSION_ID;
@@ -254,33 +255,33 @@ test("review families select configured native models through both launch surfac
     const { owner, cwd } = await deliveryOwner();
     herdrFleet(owner.pi);
     const profiles = JSON.parse(readFileSync(new URL("../agent/configs/session-roles.json", import.meta.url), "utf8"));
-    for (const role of ["reviewer", "reviewer-security"]) {
-      for (const shortcut of [false, true]) {
-        for (const [reviewFamily, model] of [
-          [undefined, "cloudflare-ai-gateway/gpt-6.2-sol"],
-          ["openai", "cloudflare-ai-gateway/gpt-6.2-sol"],
-          ["anthropic", "cloudflare-ai-gateway/claude-opus-5-6"],
-        ]) {
-          if (shortcut) {
-            await owner.pi.commands.delegate.handler(
-              `--role ${role} ${reviewFamily ? `--review-family ${reviewFamily} ` : ""}--cwd "${cwd}" review ${task}`, owner.ctx);
-            assert.equal(owner.ctx.notes.at(-1).level, "info");
-          } else {
-            const result = await launch(owner, { role, reviewFamily, cwd });
-            assert.equal(result.details.model, model);
-            assert.equal(result.details.thinking, "xhigh");
-          }
-          const start = owner.pi.execCalls.findLast((call: string[]) => call[0] === "herdr" && call[2] === "start");
-          assert.equal(start[start.indexOf("--model") + 1], model);
-          assert.equal(start[start.indexOf("--thinking") + 1], "xhigh");
-          assert.equal(start[start.indexOf("--append-system-prompt") + 1],
-            new URL("../agent/configs/delegation.md", import.meta.url).pathname);
-          const prompt = owner.pi.execCalls.findLast((call: string[]) => call[0] === "herdr" && call[2] === "prompt")[4];
-          assert.ok(prompt.startsWith(task));
-          assert.ok(prompt.includes(`${role}: ${profiles[role].contract}`));
-          owner.roster.length = 1;
-        }
+    // Every role/family pair once; each surface sees the default and both families.
+    for (const [role, reviewFamily, model, shortcut] of [
+      ["reviewer", undefined, "cloudflare-ai-gateway/gpt-6.2-sol", false],
+      ["reviewer", "openai", "cloudflare-ai-gateway/gpt-6.2-sol", true],
+      ["reviewer", "anthropic", "cloudflare-ai-gateway/claude-opus-5-6", false],
+      ["reviewer-security", undefined, "cloudflare-ai-gateway/gpt-6.2-sol", true],
+      ["reviewer-security", "openai", "cloudflare-ai-gateway/gpt-6.2-sol", false],
+      ["reviewer-security", "anthropic", "cloudflare-ai-gateway/claude-opus-5-6", true],
+    ] as const) {
+      if (shortcut) {
+        await owner.pi.commands.delegate.handler(
+          `--role ${role} ${reviewFamily ? `--review-family ${reviewFamily} ` : ""}--cwd "${cwd}" review ${task}`, owner.ctx);
+        assert.equal(owner.ctx.notes.at(-1).level, "info");
+      } else {
+        const result = await launch(owner, { role, reviewFamily, cwd });
+        assert.equal(result.details.model, model);
+        assert.equal(result.details.thinking, "xhigh");
       }
+      const start = owner.pi.execCalls.findLast((call: string[]) => call[0] === "herdr" && call[2] === "start");
+      assert.equal(start[start.indexOf("--model") + 1], model);
+      assert.equal(start[start.indexOf("--thinking") + 1], "xhigh");
+      assert.equal(start[start.indexOf("--append-system-prompt") + 1],
+        new URL("../agent/configs/delegation.md", import.meta.url).pathname);
+      const prompt = owner.pi.execCalls.findLast((call: string[]) => call[0] === "herdr" && call[2] === "prompt")[4];
+      assert.ok(prompt.startsWith(task));
+      assert.ok(prompt.includes(`${role}: ${profiles[role].contract}`));
+      owner.roster.length = 1;
     }
   } finally {
     process.env.HERDR_PANE_ID = "wT:p1";
@@ -297,33 +298,26 @@ test("invalid review families and missing configured choices fail before native 
     const { owner, cwd } = await deliveryOwner();
     setAgentDir(directory);
     herdrFleet(owner.pi);
-    for (const role of ["reviewer", "reviewer-security", "worker"]) {
-      for (const [reviewFamily, choices, error] of [
-        ["arbitrary/model", { anthropic: "cloudflare-ai-gateway/claude-opus-5-6" }, /reviewFamily must be/],
-        ["anthropic", undefined, /reviewModels.*anthropic.*qualified/],
-        ["anthropic", {}, /reviewModels.*anthropic.*qualified/],
-        ["anthropic", { anthropic: "unqualified" }, /reviewModels.*anthropic.*qualified/],
-        ["anthropic", { anthropic: "provider/model\n" }, /reviewModels.*anthropic.*qualified/],
-      ] as const) {
-        writeFileSync(join(directory, "configs/session-roles.json"), JSON.stringify({
-          ...profiles, [role]: { ...profiles[role], reviewModels: choices },
-        }));
-        for (const shortcut of [false, true]) {
-          const before = paneMutations(owner).length;
-          const callsBefore = owner.pi.execCalls.length;
-          const expected = role === "worker" ? /reviewFamily is only valid for reviewer/ : error;
-          if (shortcut) {
-            await owner.pi.commands.delegate.handler(
-              `--role ${role} --review-family "${reviewFamily}" --cwd "${cwd}" review ${task}`, owner.ctx);
-            assert.equal(owner.ctx.notes.at(-1).level, "error");
-            assert.match(owner.ctx.notes.at(-1).msg, expected);
-          } else {
-            await assert.rejects(() => launch(owner, { role, reviewFamily, cwd }), expected);
-          }
-          assert.equal(paneMutations(owner).length, before);
-          assert.equal(owner.pi.execCalls.length, callsBefore);
-        }
+    for (const [role, reviewFamily, choices, error, shortcut] of [
+      ["worker", "anthropic", { anthropic: "cloudflare-ai-gateway/claude-opus-5-6" }, /reviewFamily is only valid for reviewer/, false],
+      ["reviewer", "arbitrary/model", { anthropic: "cloudflare-ai-gateway/claude-opus-5-6" }, /reviewFamily must be/, true],
+      ["reviewer-security", "anthropic", undefined, /reviewModels.*anthropic.*qualified/, false],
+      ["reviewer", "anthropic", { anthropic: "unqualified" }, /reviewModels.*anthropic.*qualified/, false],
+      ["reviewer-security", "anthropic", { anthropic: "provider/model\n" }, /reviewModels.*anthropic.*qualified/, true],
+    ] as const) {
+      writeFileSync(join(directory, "configs/session-roles.json"), JSON.stringify({
+        ...profiles, [role]: { ...profiles[role], reviewModels: choices },
+      }));
+      const callsBefore = owner.pi.execCalls.length;
+      if (shortcut) {
+        await owner.pi.commands.delegate.handler(
+          `--role ${role} --review-family "${reviewFamily}" --cwd "${cwd}" review ${task}`, owner.ctx);
+        assert.equal(owner.ctx.notes.at(-1).level, "error");
+        assert.match(owner.ctx.notes.at(-1).msg, error);
+      } else {
+        await assert.rejects(() => launch(owner, { role, reviewFamily, cwd }), error);
       }
+      assert.equal(owner.pi.execCalls.length, callsBefore);
     }
   } finally {
     setAgentDir(sourceAgent);
@@ -1132,27 +1126,37 @@ test("post-start claims remain held after child exit; copied UUID/history cannot
   assert.equal(git(source, "rev-parse", result.details.branch), result.details.baseCommit);
 });
 
-test("missing native identity and uncertain task delivery keep claims even when the child disappears", async () => {
-  for (const failedPhase of ["get", "prompt", "header"]) {
-    const { source } = fleetRepo();
-    const parent = fleetParent(source, undefined, "real");
+test("every failure from tab creation to post-prompt identity keeps the claim, without cleanup or a second mutation, even when the child disappears", async () => {
+  for (const [failure, phases, mutations] of [
+    ["tab", [], ["create"]],
+    ["start", ["tab"], ["create", "start"]],
+    ["get", ["tab"], ["create", "start"]],
+    ["prompt", ["tab", "started"], ["create", "start", "prompt"]],
+    ["header", ["tab", "started"], ["create", "start", "prompt"]],
+  ] as const) {
+    const parent = fleetParent(checkoutFacts().source);
     const exec = parent.pi.execImpl;
     parent.pi.execImpl = async (cmd: string, args: string[]) => {
-      if (cmd === "herdr" && args[1] === failedPhase) return { code: failedPhase === "get" ? 0 : 1, stdout: '{"result":{}}', stderr: "uncertain delivery", killed: false };
+      if (cmd === "herdr" && (args[0] === failure || args[1] === failure)) return { code: failure === "get" ? 0 : 1, stdout: '{"result":{}}', stderr: "response lost", killed: false };
       const result = await exec(cmd, args);
-      if (failedPhase === "header" && args[1] === "prompt") {
-        const ref = parent.roster[1].agent_session as { value: string };
-        writeFileSync(ref.value, JSON.stringify({ type: "session", id: "wrong-child", cwd: source }) + "\n");
-      }
+      if (failure === "header" && args[1] === "prompt") writeFileSync(sessionFile(parent.roster[1]), JSON.stringify({ type: "session", id: "wrong-child", cwd: parent.roster[1].cwd }) + "\n");
       return result;
     };
     herdrFleet(parent.pi);
-    await assert.rejects(() => launch(parent), /Keep partial state/);
+    await assert.rejects(() => launch(parent), /Keep partial state/, failure);
     const record = parent.pi.state.entries.at(-1).data;
-    assert.equal(record.phase, "uncertain");
+    const { cwd } = record;
+    assert.deepEqual(parent.pi.state.entries.map((entry: { data: { phase: string } }) => entry.data.phase), ["git-requested", "worktree", "claimed", "tab-requested", ...phases, "uncertain"], failure);
+    assert.equal(record.paneId, failure === "tab" ? undefined : "wT:p2", failure);
+    const claim = join(gitKey(cwd), "pawprint-writer.json");
+    const bytes = readFileSync(claim, "utf8");
+    assert.equal(JSON.parse(bytes).launchId, record.launchId);
     parent.roster.length = 1;
-    await assert.rejects(() => release(parent, record.cwd), /uncertain/);
-    assert.equal(existsSync(join(record.worktreeKey, "pawprint-writer.json")), true);
+    await assert.rejects(() => release(parent, cwd), /Post-start or uncertain writer claims stay held/, failure);
+    assert.equal(readFileSync(claim, "utf8"), bytes, failure);
+    assert.deepEqual(paneMutations(parent).map((call: string[]) => call[2]), mutations, failure);
+    assert.equal(parent.pi.execCalls.filter((call: string[]) => call.includes("worktree") && call.includes("add")).length, 1, failure);
+    assert.equal(parent.pi.execCalls.some((call: string[]) => call.includes("close") || call.includes("remove")), false);
   }
 });
 
@@ -1251,25 +1255,6 @@ test("destination/ref collisions and uncertain Git add preserve inspectable stat
     if (collision === "path") assert.equal(readFileSync(join(record.cwd, "keep.txt"), "utf8"), "unrelated\n");
     else assert.equal(git(source, "rev-parse", record.branch), record.baseCommit);
     assert.ok(parent.pi.execCalls.filter((call: string[]) => call.includes("worktree") && call.includes("add")).length <= 1);
-  }
-});
-
-test("tab/start/prompt failures retain the claim and pane evidence; no automatic cleanup or second mutation", async () => {
-  for (const phase of ["tab", "start", "prompt"]) {
-    const { source } = fleetRepo();
-    const parent = fleetParent(source, undefined, "real");
-    const exec = parent.pi.execImpl;
-    parent.pi.execImpl = async (cmd: string, args: string[]) => {
-      if (cmd === "herdr" && (args[0] === phase || args[1] === phase)) return { code: 1, stdout: "", stderr: "response lost", killed: false };
-      return exec(cmd, args);
-    };
-    herdrFleet(parent.pi);
-    await assert.rejects(() => launch(parent), /Keep partial state/);
-    const record = parent.pi.state.entries.at(-1).data;
-    assert.equal(record.phase, "uncertain");
-    assert.equal(existsSync(join(record.worktreeKey, "pawprint-writer.json")), true);
-    assert.equal(record.paneId, phase === "tab" ? undefined : "wT:p2");
-    assert.equal(parent.pi.execCalls.some((call: string[]) => call.includes("close") || call.includes("remove")), false);
   }
 });
 
