@@ -30,18 +30,22 @@ function setup(lastRun?: string, lastPackagesReview: string | null = now()) {
 }
 const state = (dir: string) => JSON.parse(readFileSync(join(dir, ".auto-update.json"), "utf8"));
 
-test("session_start runs no update: no subprocess, no lock, no state write, fresh or overdue", async () => {
-  for (const lastRun of [now(), daysAgo(2)]) {
+test("session_start runs no update: no subprocess, no lock, no state write, whether never run, fresh or overdue", async () => {
+  for (const lastRun of [undefined, now(), daysAgo(2)]) {
     const dir = setup(lastRun);
     const before = readFileSync(join(dir, ".auto-update.json"), "utf8");
     const ext = await freshExtension(dir);
-    const pi = makePi({ execImpl: () => new Promise(() => {}) });
+    const pi = makePi();
     ext(pi);
     // Creating or removing any entry stamps the directory with the current time, so even a lock already released shows.
     utimesSync(dir, 0, 0);
     await pi.emit("session_start", {}, makeCtx());
-    // Let detached file work finish too.
-    do await new Promise((r) => setImmediate(r)); while (process.getActiveResourcesInfo().some((r) => r.startsWith("FSReq")));
+    // Let detached file work finish too. The request list covers the whole process, so the wait has a limit.
+    const deadline = performance.now() + 5_000;
+    do {
+      assert.ok(performance.now() < deadline, "file work still running 5s after session_start");
+      await new Promise((r) => setImmediate(r));
+    } while (process.getActiveResourcesInfo().some((r) => r.startsWith("FSReq")));
     assert.deepEqual(pi.execCalls, []);
     assert.equal(statSync(dir).mtimeMs, 0, "no lock file, not even briefly");
     assert.deepEqual(readdirSync(dir), [".auto-update.json"]);

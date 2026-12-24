@@ -18,7 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import test from "node:test";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
@@ -781,7 +781,7 @@ test("shipped examples run end-to-end offline: writing + greptile, controlled pi
 
   // --- examples/writing through all five stages with stub pi on PATH ---
   const wcorpus = join(REPO, "examples", "writing");
-  const wresults = join(root, "wresults");
+  const wresults = join(root, "w results"); // the space shows whether every argv element stays whole
   const shippedCandidates = JSON.parse(readFileSync(join(wcorpus, "candidates.json"), "utf8")) as Array<{ argv: string[]; env?: Record<string, string> }>;
   for (const c of shippedCandidates) {
     assert.ok(c.argv.includes("--no-approve"), "shipped pi candidates disable project-local configuration");
@@ -843,9 +843,11 @@ test("shipped examples run end-to-end offline: writing + greptile, controlled pi
   // Pi puts each @file's path in the prompt, so the paths the graders were handed must not name the candidate
   const delivered = readFileSync(join(root, "trace.files"), "utf8").split("\0\0").map((call) => call.split("\0")).filter((files) => files.some((f) => f.endsWith("grader-prompt.md")));
   assert.equal(delivered.length, 32);
+  assert.equal(new Set(delivered.map(([file]) => dirname(file))).size, 32, "no two grades share a staging directory");
   for (const files of delivered) {
+    // Only mkdtemp's six random characters may follow the prefix: a candidate ID there makes the name longer.
     assert.deepEqual(
-      files.map((f) => relative(wresults, f.slice(1)).replace(/^\.grading-\w+/, "STAGE")),
+      files.map((f) => relative(wresults, f.slice(1)).replace(/^\.grading-\w{6}\//, "STAGE/")),
       ["0-grader-prompt.md", "prompt.md", "answer", "expectations.md", "rubric.md"].map((f) => `STAGE/${f}`),
     );
   }
