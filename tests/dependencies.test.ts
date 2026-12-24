@@ -21,9 +21,11 @@ test("Pi's production git install omits development tools and host-provided peer
   for (const file of ["package.json", "package-lock.json"]) copyFileSync(join(REPO, file), join(dir, file));
   // PATH: outside the checkout a version-manager shim would pick another Node.
   execFileSync("npm", [
-    "install", "--omit=dev", "--legacy-peer-deps", "--offline",
+    // Without these npm would install into an enclosing workspace, or globally when the environment says so.
+    "install", "--prefix", dir, "--global=false", "--location=project", "--omit=dev", "--legacy-peer-deps", "--offline",
     "--ignore-scripts", "--no-audit", "--no-fund", "--cache", join(dir, "cache"),
   ], { cwd: dir, stdio: "pipe", env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH}` } });
+  assert.ok(existsSync(join(dir, "node_modules", ".package-lock.json")), "npm installed somewhere else");
   for (const name of Object.keys({ ...manifest.devDependencies, ...manifest.peerDependencies })) {
     assert.equal(existsSync(join(dir, "node_modules", name)), false, `${name} must not be production-installed`);
   }
