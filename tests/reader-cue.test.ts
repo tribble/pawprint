@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { makePi, makeCtx } from "./harness.mjs";
 import readerCue, { CUE } from "../extensions/reader-cue.ts";
 
@@ -26,10 +27,7 @@ function boot() {
 }
 
 test("CUE is byte-identical to the measured text", () => {
-  const measured = `${process.env.HOME}/.pi/agent/tmp/density-exp/cue.md`;
-  let expected: string;
-  try { expected = readFileSync(measured, "utf8").trim(); } catch { return; } // file is machine-local; skip elsewhere
-  assert.equal(CUE, expected);
+  assert.equal(CUE, readFileSync(join(import.meta.dirname, "../docs/writing-density/cue-v1-live.md"), "utf8").trim());
 });
 
 test("every user message gets the cue; system/assistant/toolResult/custom untouched and in place; originals not mutated", async () => {

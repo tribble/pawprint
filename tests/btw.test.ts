@@ -106,13 +106,15 @@ test("context: transcript from buildContextEntries (compaction summary leads, ra
 
 test("one question at a time: an overlapping /btw is refused without a stream; /tree away mid-request drops the answer", async () => {
   agentDirWith();
-  // every stream resolves after 50ms, so a missing guard fails the assertions instead of hanging
-  const { ctx, calls, pi, run } = boot({ result: () => new Promise((r) => setTimeout(() => r(ok), 50)) });
+  // only the first stream waits, so a missing guard fails the assertions instead of hanging
+  let answer!: (v: unknown) => void;
+  const { ctx, calls, pi, run } = boot({ result: () => (calls.length === 1 ? new Promise((r) => { answer = r; }) : Promise.resolve(ok)) });
   const first = run("slow one");
   await run("impatient");
   assert.deepEqual(ctx.notes, [{ msg: "btw: still answering the previous question", level: "warning" }]);
   assert.equal(calls.length, 1);
   assert.equal(ctx.statuses.get("btw"), "btw → anthropic/claude-test …");
+  answer(ok);
   await first;
   assert.equal(pi.state.entries.length, 1);
   assert.equal(pi.state.entries[0].data.q, "slow one");

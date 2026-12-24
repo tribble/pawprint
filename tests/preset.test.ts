@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setAgentDir } from "./stubs/pi-coding-agent.mjs";
+import { selectLists } from "./stubs/pi-tui.mjs";
 import { makePi, makeCtx } from "./harness.mjs";
 import presetExtension from "../extensions/preset.ts";
 
@@ -38,16 +39,6 @@ async function boot(flag?: string) {
   await pi.emit("session_start", {}, ctx);
   return { pi, ctx };
 }
-
-test("registers flag, command, shortcut, and three event handlers", async () => {
-  const pi = makePi();
-  presetExtension(pi);
-  assert.ok(pi.flags["__def:preset"]);
-  assert.ok(pi.commands.preset);
-  assert.ok(pi.shortcuts["ctrl+shift+u"]);
-  for (const ev of ["before_agent_start", "session_start", "turn_start"])
-    assert.equal(pi.registered(ev), 1, ev);
-});
 
 test("session_start loads global+project presets; project wins on name clash", async () => {
   const { pi, ctx } = await boot();
@@ -107,36 +98,40 @@ test("shortcut cycles (none) → alpha → beta → merged → (none), restoring
 
 test("--preset flag applies at session_start; unknown flag value warns", async () => {
   const { pi, ctx } = await boot("beta");
+  assert.equal(pi.flags["__def:preset"].type, "string", "Pi accepts --preset only when it is registered");
   assert.ok(ctx.notes.some((n: { msg: string; level: string }) => n.msg === 'Preset "beta" activated'));
 
   const { ctx: ctx2 } = await boot("ghost");
   assert.ok(ctx2.notes.some((n: { msg: string; level: string }) => n.level === "warning" && n.msg.includes('Unknown preset "ghost"')));
 });
 
-test("selector path: /preset with no args builds items incl (none), applies choice", async () => {
+test("/preset with no args: the picker offers every preset and (none), marks the active one, applies the choice", async () => {
   const { pi, ctx } = await boot();
-  let seenItems: unknown[] = [];
-  ctx.ui.custom = async (build: (...args: unknown[]) => { render: unknown }) => {
-    const component = build(
-      { requestRender() {} },
-      { fg: (_c: string, s: string) => s, bold: (s: string) => s },
-      {},
-      (v: string | null) => v,
-    );
-    assert.equal(typeof component.render, "function");
-    return "beta"; // simulate user picking beta
+  // Answers the picker the way a user does: move down, then enter or escape.
+  const pick = async (downs: number, key: string) => {
+    ctx.ui.custom = (build: (...args: unknown[]) => { handleInput(data: string): void }) =>
+      new Promise((done) => {
+        const picker = build({ requestRender() {} }, ctx.ui.theme, {}, done);
+        for (const k of [...Array(downs).fill("\x1b[B"), key]) picker.handleInput(k);
+      });
+    await pi.commands.preset.handler("", ctx);
+    return selectLists.at(-1).items as { value: string; label: string; description: string }[];
   };
-  // capture items via the SelectList stub: rebuild through custom's build fn
-  const origCustom = ctx.ui.custom;
-  ctx.ui.custom = async (build: (...args: unknown[]) => { render: unknown }) => {
-    const res = await origCustom(build);
-    return res;
-  };
-  await pi.commands.preset.handler("", ctx);
-  assert.ok(ctx.notes.some((n: { msg: string; level: string }) => n.msg === 'Preset "beta" activated'));
-  const out = await pi.onHandlers.get("before_agent_start")[0]({ systemPrompt: "B" }, ctx);
-  assert.equal(out.systemPrompt, "B\n\nBETA-INST");
-  void seenItems;
+  const offered = await pick(1, "\r");
+  assert.deepEqual(offered.map((i) => [i.label, i.description]), [
+    ["alpha", 'thinking:high | tools:read,bogus-tool | "ALPHA-INST"'],
+    ["beta", 'anthropic/claude-x | "BETA-INST"'],
+    ["merged", "thinking:xhigh"],
+    ["(none)", "Clear active preset, restore defaults"],
+  ]);
+  const prompt = async () => (await pi.onHandlers.get("before_agent_start")[0]({ systemPrompt: "B" }, ctx))?.systemPrompt;
+  assert.equal(ctx.notes.at(-1).msg, 'Preset "beta" activated');
+  assert.equal(await prompt(), "B\n\nBETA-INST");
+  const reopened = await pick(0, "\x1b");
+  assert.deepEqual(reopened.map((i) => i.label), ["alpha", "beta (active)", "merged", "(none)"]);
+  assert.equal(await prompt(), "B\n\nBETA-INST", "escape changes nothing");
+  await pick(3, "\r");
+  assert.equal(await prompt(), undefined, "(none) clears the preset");
 });
 
 test("shipped presets keep needs_you only where it is registered, without warning elsewhere", async () => {

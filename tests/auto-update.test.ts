@@ -5,13 +5,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, watch } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setAgentDir } from "./stubs/pi-coding-agent.mjs";
 import { makePi, makeCtx } from "./harness.mjs";
 import { git } from "./fixture.ts";
-import { parseSource, renderTable } from "../extensions/auto-update.ts";
+import { parseSource } from "../extensions/auto-update.ts";
 
 let seq = 0;
 async function freshExtension(agentDir: string) {
@@ -30,42 +30,32 @@ function setup(lastRun?: string, lastPackagesReview: string | null = now()) {
 }
 const state = (dir: string) => JSON.parse(readFileSync(join(dir, ".auto-update.json"), "utf8"));
 
-test("registers session_start handler and /update command", async () => {
-  const ext = await freshExtension(setup());
-  const pi = makePi();
-  ext(pi);
-  assert.equal(pi.registered("session_start"), 1);
-  assert.ok(pi.commands.update);
-});
-
-test("session_start runs no update: no pi subprocess, no lock acquisition, no lastRun — fresh or due", async () => {
-  const LOCK = ".auto-update.json.lock";
-  for (const lastRun of [undefined, daysAgo(2)]) {
+test("session_start runs no update: no subprocess, no lock, no state write, whether never run, fresh or overdue", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const fileWork = () => process.getActiveResourcesInfo().some((r) => r.startsWith("FSReq"));
+  for (const lastRun of [undefined, now(), daysAgo(2)]) {
     const dir = setup(lastRun);
+    const before = readFileSync(join(dir, ".auto-update.json"), "utf8");
     const ext = await freshExtension(dir);
-    // Observe acquisition in-window: watch the state dir, and hold every subprocess
-    // at the gate so a lock taken around update work is still held when
-    // session_start returns.
-    const lockEvents: string[] = [];
-    const watcher = watch(dir, (_event, name) => {
-      if (name === LOCK) lockEvents.push(LOCK);
-    });
-    let release: () => void = () => {};
-    const gate = new Promise<void>((r) => { release = () => r(); });
-    const pi = makePi({ execImpl: async () => { await gate; return { code: 0, stdout: "", stderr: "" }; } });
-    try {
-      ext(pi);
-      await pi.emit("session_start", {}, makeCtx());
-      assert.ok(!existsSync(join(dir, LOCK)), "no lock held when session_start returns");
-      release();
-      await new Promise((r) => setTimeout(r, 100)); // settle: released work and fs events land
-      assert.deepEqual(pi.execCalls.filter((c: string[]) => c[0] === "pi"), [], "no update subprocesses");
-      assert.deepEqual(lockEvents, [], "lock never created, not even transiently");
-      assert.equal(state(dir).lastRun, lastRun, "lastRun untouched by session_start");
-    } finally {
-      release();
-      watcher.close();
-    }
+    const pi = makePi();
+    ext(pi);
+    // Creating or removing any entry stamps the directory with the current time, so even a lock already released shows.
+    utimesSync(dir, 0, 0);
+    await pi.emit("session_start", {}, makeCtx());
+    // Fire delayed work and let detached file work finish, which can itself set a timer.
+    // The request list covers the whole process, so the wait has a limit.
+    const deadline = performance.now() + 5_000;
+    let busy;
+    do {
+      assert.ok(performance.now() < deadline, "file work still running 5s after session_start");
+      busy = fileWork();
+      t.mock.timers.runAll();
+      await new Promise((r) => setImmediate(r));
+    } while (busy || fileWork());
+    assert.deepEqual(pi.execCalls, []);
+    assert.equal(statSync(dir).mtimeMs, 0, "no lock file, not even briefly");
+    assert.deepEqual(readdirSync(dir), [".auto-update.json"]);
+    assert.equal(readFileSync(join(dir, ".auto-update.json"), "utf8"), before);
   }
 });
 
@@ -155,11 +145,6 @@ test("parseSource: every source form pi documents", () => {
   assert.equal(parseSource("/abs/path", A).kind, "local");
 });
 
-test("renderTable: padded columns, last column unpadded, no trailing spaces", () => {
-  assert.equal(renderTable([["package", "pinned", "behind"], ["o/r", "abc1234 09-06", "14"], ["x", "floating", ""]]),
-    "package  pinned         behind\no/r      abc1234 09-06  14\nx        floating");
-});
-
 // Real git in throwaway repos; npm + pi are faked. `git` and `npm` go through
 // pi.exec, so one execImpl routes each.
 function realExec(fake: Record<string, (args: string[]) => string> = {}) {
@@ -171,47 +156,30 @@ function realExec(fake: Record<string, (args: string[]) => string> = {}) {
   };
 }
 
-// Upstream repo with 3 commits; the clone under <agentDir>/git/<host>/<path> is pinned at the first.
-function pinnedClone(agentDir: string, host = "example.com", path = "o/r") {
-  const up = mkdtempSync(join(tmpdir(), "pawprint-upstream-"));
-  git(up, "init", "-q", "-b", "main");
-  const shas: string[] = [];
-  for (const n of [1, 2, 3]) {
-    writeFileSync(join(up, "f"), `${n}\n`);
-    git(up, "add", "f");
-    git(up, "commit", "-q", "--no-verify", "-m", `commit ${n}`);
-    shas.push(git(up, "rev-parse", "HEAD"));
-  }
-  const dir = join(agentDir, "git", host, path);
-  mkdirSync(join(agentDir, "git", host), { recursive: true });
-  git(agentDir, "clone", "-q", up, dir);
-  git(dir, "checkout", "-q", shas[0]);
-  return { up, dir, shas, source: `git:${host}/${path}@${shas[0]}` };
-}
-
 test("/packages: behind = commits pin..origin/HEAD after a fetch; npm and floating rows", async () => {
   const dir = setup();
-  const { up, shas, source } = pinnedClone(dir);
-  writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages: [source, "git:example.com/o/float", { source: "npm:@s/p@0.1.2" }, "npm:@s/q@2.0.0"] }));
-  // A 4th upstream commit the clone has not fetched yet.
-  writeFileSync(join(up, "f"), "4\n");
-  git(up, "add", "f");
-  git(up, "commit", "-q", "--no-verify", "-m", "fix: fourth");
+  const up = mkdtempSync(join(tmpdir(), "pawprint-upstream-"));
+  const commit = (day: string, message: string) => git(up, "commit", "-q", "--no-verify", "--allow-empty", `--date=${day}T12:00:00`, "-m", message);
+  git(up, "init", "-q", "-b", "main");
+  commit("2025-03-04", "pinned");
+  const pin = git(up, "rev-parse", "HEAD");
+  git(dir, "clone", "-q", up, join(dir, "git/example.com/o/r"));
+  // Upstream commits the clone has not fetched yet.
+  commit("2025-04-05", "second");
+  commit("2025-06-07", "fix: third");
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages: [`git:example.com/o/r@${pin}`, "git:example.com/o/float", { source: "npm:@s/p@0.1.2" }, "npm:@s/q@2.0.0"] }));
   const ext = await freshExtension(dir);
   const pi = makePi({ execImpl: realExec({ npm: (a) => (a[1] === "@s/p" ? "0.1.3\n" : "2.0.0\n") }) });
   ext(pi);
   const ctx = makeCtx();
   await pi.commands.packages.handler("", ctx);
-  const date = git(up, "log", "-1", "--format=%ad", "--date=short");
-  const pinDate = git(up, "log", "-1", "--format=%ad", "--date=format:%m-%d", shas[0]);
-  assert.equal(ctx.notes.length, 1);
-  assert.equal(ctx.notes[0].msg, renderTable([
-    ["package", "pinned", "behind", "latest"],
-    ["o/r", `${shas[0].slice(0, 7)} ${pinDate}`, "3", `${date} fix: fourth`],
-    ["o/float", "floating", "—", ""],
-    ["@s/p", "0.1.2", "", "0.1.3 available"],
-    ["@s/q", "2.0.0", "0", ""],
-  ]));
+  assert.deepEqual(ctx.notes.map((n: { msg: string }) => n.msg.split("\n")), [[
+    "package  pinned         behind  latest",
+    `o/r      ${pin.slice(0, 7)} 03-04  2       2025-06-07 fix: third`,
+    "o/float  floating       —",
+    "@s/p     0.1.2                  0.1.3 available",
+    "@s/q     2.0.0          0",
+  ]]);
 });
 
 test("/packages: a failed upstream check is shown as such, never as current; review not counted", async () => {
@@ -228,11 +196,11 @@ test("/packages: a failed upstream check is shown as such, never as current; rev
   const ctx = makeCtx();
   await pi.commands.packages.handler("", ctx);
   assert.equal(ctx.notes[0].level, "warning");
-  assert.equal(ctx.notes[0].msg, renderTable([
-    ["package", "pinned", "behind", "latest"],
-    ["@s/p", "0.1.2", "?", "check failed: npm view @s/p version: npm ERR! E404"],
-    ["@s/q", "1.0.0", "0", ""],
-  ]));
+  assert.deepEqual(ctx.notes[0].msg.split("\n"), [
+    "package  pinned  behind  latest",
+    "@s/p     0.1.2   ?       check failed: npm view @s/p version: npm ERR! E404",
+    "@s/q     1.0.0   0",
+  ]);
   assert.ok(Date.now() - Date.parse(state(dir).lastPackagesReview) > 8 * 86_400_000, "review not counted");
 });
 

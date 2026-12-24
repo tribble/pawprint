@@ -13,12 +13,12 @@
 // field — fake strings only, through the REAL local pi-cloak.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { REPO, fixtureRepo, piPackageDir } from "./fixture.ts";
+import { REPO, git, mktmp, piPackageDir } from "./fixture.ts";
 
 const AGENT = join(REPO, "agent");
 const readJson = (rel: string) => JSON.parse(readFileSync(join(AGENT, rel), "utf8"));
@@ -132,18 +132,17 @@ test("settings.json: defaultTools additively enables codemode and filesystem too
 });
 
 test("gitignore policy: agent/mcp-auth.json stays ignored; agent/mcp.json is trackable", () => {
-  const repo = fixtureRepo();
-  // check-ignore exits 0 (ignored) / 1 (not); the fixture's git() helper throws on 1.
-  const run = (rel: string) => {
-    try {
-      execFileSync("git", ["-C", repo, "check-ignore", "-q", rel]);
-      return true;
-    } catch {
-      return false;
-    }
+  const repo = mktmp("ignore");
+  git(repo, "init", "-q");
+  copyFileSync(join(REPO, ".gitignore"), join(repo, ".gitignore"));
+  // Exit 0 is ignored, 1 is not ignored; anything else is a Git error, not an answer.
+  const ignored = (rel: string) => {
+    const r = spawnSync("git", ["-C", repo, "-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", "-q", rel], { encoding: "utf8" });
+    assert.ok(r.status === 0 || r.status === 1, `git check-ignore ${rel}: exit ${r.status} ${r.stderr}`);
+    return r.status === 0;
   };
-  assert.equal(run("agent/mcp-auth.json"), true, "native token file must stay default-deny ignored");
-  assert.equal(run("agent/mcp.json"), false, "native config must be trackable");
+  assert.equal(ignored("agent/mcp-auth.json"), true, "native token file must stay default-deny ignored");
+  assert.equal(ignored("agent/mcp.json"), false, "native config must be trackable");
 });
 
 test("cloak.json: the REAL local pi-cloak masks fake native OAuth secrets in mcp-auth.json", async () => {

@@ -54,9 +54,10 @@ function compose(): Composed {
   `;
   return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" }).trim());
 }
+const composed = compose();
 
 test("models.json: parses and composes clean through pi's real runtime", () => {
-  assert.equal(compose().configError, undefined);
+  assert.equal(composed.configError, undefined);
   // The pinned 1.1 SDK accepts missing fallback costs; Pi 1.2 requires all four rates.
   const provider = readJson("models.json").providers["cloudflare-ai-gateway"];
   for (const model of [...provider.models, ...Object.values(provider.modelOverrides)] as ComposedModel[]) {
@@ -71,7 +72,7 @@ test("models.json: parses and composes clean through pi's real runtime", () => {
 });
 
 test("models.json: Opus/Sonnet 5.6 compose without a catalog cache on the Anthropic gateway route, 320k cap, full thinking", () => {
-  const gateway = compose().models.filter((m) => m.provider === "cloudflare-ai-gateway");
+  const gateway = composed.models.filter((m) => m.provider === "cloudflare-ai-gateway");
   const route = gateway.find((m) => m.id === "claude-opus-5")?.baseUrl;
   assert.match(route ?? "", /\/anthropic$/, "Anthropic-through-Cloudflare route reference");
   for (const [id, cost] of [

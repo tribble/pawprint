@@ -60,7 +60,6 @@ test("detached request preserves stored prefix and cache identity; renderer disp
   const view = pi.entryRenderers.recap({ data }, { expanded: false }, ctx.ui.theme);
   assert.match(view.children[0].text, /recap.*anthropic\/claude-test/);
   assert.equal(view.children[1].text, text);
-  assert.equal(ctx.statuses.size, 0);
   assert.deepEqual(ctx.notes, []);
 });
 
@@ -99,7 +98,6 @@ test("overlap is refused; /recap cancel aborts only its request and releases sta
   assert.equal(await eventually(() => ctx.statuses.size === 0), true);
   assert.equal(calls[0]!.options.signal!.aborted, true);
   assert.equal(pi.state.entries.length, 0);
-  assert.equal(ctx.statuses.size, 0);
   assert.match(ctx.notes.at(-1).msg, /cancelled/i);
   ctx.modelRegistry.streamSimple = () => ({ result: async () => ok });
   await run();
@@ -117,7 +115,6 @@ for (const event of ["session_tree", "session_shutdown"]) {
     pending.resolve(ok);
     assert.equal(await eventually(() => ctx.statuses.size === 0), true);
     assert.equal(pi.state.entries.length, 0);
-    assert.equal(ctx.statuses.size, 0);
   });
 }
 
@@ -134,7 +131,6 @@ for (const change of ["branch", "session", "model", "working"]) {
     assert.equal(await eventually(() => ctx.statuses.size === 0), true);
     assert.equal(pi.state.entries.length, 0);
     assert.match(ctx.notes.at(-1).msg, /changed|discarded|dropped/);
-    assert.equal(ctx.statuses.size, 0);
   });
 }
 
@@ -153,7 +149,6 @@ for (const [name, response, expected] of [
     assert.equal(pi.state.entries.length, 0);
     assert.equal(pi.execCalls.length, 0);
     assert.match(ctx.notes.at(-1).msg, expected);
-    assert.equal(ctx.statuses.size, 0);
     ctx.modelRegistry.streamSimple = () => ({ result: async () => ok });
     await run();
     assert.equal(await eventually(() => ctx.statuses.size === 0), true);
@@ -172,5 +167,4 @@ test("thrown dispatch and snapshot errors release status and allow retry", async
   assert.equal(await eventually(() => ctx.statuses.size === 0), true);
   assert.match(ctx.notes.at(-1).msg, /snapshot failed/);
   assert.equal(pi.state.entries.length, 0);
-  assert.equal(ctx.statuses.size, 0);
 });
