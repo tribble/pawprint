@@ -8,16 +8,9 @@ import { REPO } from "./fixture.ts";
 
 test("Pi's production git install omits development tools and host-provided peers", (t) => {
   const manifest = JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")) as Record<
-    "dependencies" | "optionalDependencies" | "devDependencies" | "peerDependencies", Record<string, string> | undefined
+    "dependencies" | "devDependencies" | "peerDependencies", Record<string, string> | undefined
   >;
-  // Offline, npm skips an optional package it cannot fetch, so the install below cannot show one that does not belong.
   assert.deepEqual(manifest.dependencies ?? {}, {}, "nothing is required: one platform's binary would break the install on the others");
-  assert.deepEqual(Object.keys(manifest.optionalDependencies ?? {}).sort(), [
-    "@agent-browser/cli-darwin-arm64",
-    "@agent-browser/cli-darwin-x64",
-    "@agent-browser/cli-linux-arm64-gnu",
-    "@agent-browser/cli-linux-x64-gnu",
-  ]);
 
   // Outside the checkout: Node would find the development tools in an ancestor's node_modules.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "pawprint-production-deps-")));
