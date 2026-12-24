@@ -366,17 +366,15 @@ else
   fi
   echo "installed:    $ab_want ($ab_bin)"
 fi
-# Helper CLIs are part of the print's normal apply, not the machine bootstrap.
+# pr-steer is part of the print's normal apply, not the machine bootstrap.
 if [ "$dry" = 1 ] || [ "$imprint_only" = 1 ] || [ "$target" != "$HOME/.pi/agent" ]; then
-  echo "PR helper installation: SKIPPED (dry-run / --config-only / non-default target)"
+  echo "pr-steer installation: SKIPPED (dry-run / --config-only / non-default target)"
 else
-  for helper in pr-note pr-steer; do
-    guard_path "$PWD/scripts" "$PWD/scripts/$helper" "$helper"
-    guard_path "$HOME" "$HOME/.local/bin/$helper" "$helper"
-    run mkdir -p "$HOME/.local/bin"
-    run install -m 755 "$PWD/scripts/$helper" "$HOME/.local/bin/$helper"
-    echo "installed:    $HOME/.local/bin/$helper"
-  done
+  guard_path "$PWD/scripts" "$PWD/scripts/pr-steer" pr-steer
+  guard_path "$HOME" "$HOME/.local/bin/pr-steer" pr-steer
+  run mkdir -p "$HOME/.local/bin"
+  run install -m 755 "$PWD/scripts/pr-steer" "$HOME/.local/bin/pr-steer"
+  echo "installed:    $HOME/.local/bin/pr-steer"
 fi
 if [ "$apply" = 1 ]; then
   echo

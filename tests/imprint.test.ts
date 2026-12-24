@@ -474,12 +474,11 @@ test("6c. --apply on the default live target: native install of every APPLIED pa
   const r = spawnSync("bash", [join(repo, "setup.sh"), "--apply"], { encoding: "utf8", env });
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.ok(r.stdout.includes(`installed:    ${AB_VERSION} (${agentBrowserBin(live)})`), "the pinned CLI answered its exact version");
-  for (const helper of ["pr-note", "pr-steer"]) {
-    const installed = join(env.HOME, ".local", "bin", helper);
-    assert.deepEqual(readFileSync(installed), readFileSync(join(REPO, "scripts", helper)));
-    assert.equal(lstatSync(installed).mode & 0o777, 0o755);
-    assert.equal(lstatSync(installed).isSymbolicLink(), false);
-  }
+  assert.deepEqual(readdirSync(join(env.HOME, ".local", "bin")), ["pr-steer"], "the only CLI the print installs");
+  const installed = join(env.HOME, ".local", "bin", "pr-steer");
+  assert.deepEqual(readFileSync(installed), readFileSync(join(REPO, "scripts", "pr-steer")));
+  assert.equal(lstatSync(installed).mode & 0o777, 0o755);
+  assert.equal(lstatSync(installed).isSymbolicLink(), false);
 
   // the applied settings carry the source's list with object-form filters intact
   const applied = JSON.parse(readFileSync(join(live, "settings.json"), "utf8"));
@@ -535,7 +534,7 @@ test("6e. package installs skip truthfully: --config-only, --dry-run, non-defaul
     assert.equal(r.status, 0, `${extra}: ${r.stderr}${r.stdout}`);
     assert.match(r.stdout, /package installation: SKIPPED/, extra.join(" "));
     assert.ok(!existsSync(trace), `no installer ran under ${extra.join(" ")}`);
-    assert.equal(existsSync(join(env.HOME, ".local/bin/pr-note")), false);
+    assert.equal(existsSync(join(env.HOME, ".local/bin/pr-steer")), false);
   }
   // --apply no longer implies --config-only; a non-default target must still skip
   {
@@ -548,15 +547,15 @@ test("6e. package installs skip truthfully: --config-only, --dry-run, non-defaul
   }
 });
 
-test("PR helper installation refuses symlink and hardlink destinations without altering their referents", () => {
+test("pr-steer installation refuses symlink and hardlink destinations without altering their referents", () => {
   for (const kind of ["symlink", "hardlink"]) {
     const { env } = pkgStubHome("#!/bin/sh\nexit 0\n");
     const bin = join(env.HOME, ".local/bin");
     mkdirSync(bin, { recursive: true });
     const sentinel = join(env.HOME, "sentinel");
     writeFileSync(sentinel, "keep\n");
-    if (kind === "symlink") symlinkSync(sentinel, join(bin, "pr-note"));
-    else linkSync(sentinel, join(bin, "pr-note"));
+    if (kind === "symlink") symlinkSync(sentinel, join(bin, "pr-steer"));
+    else linkSync(sentinel, join(bin, "pr-steer"));
     const result = spawnSync("bash", [join(INSTALL, "setup.sh"), "--apply"], { encoding: "utf8", env });
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stderr, kind === "symlink" ? /symlinked path/ : /hardlinked/);
@@ -578,7 +577,7 @@ test("6h. after the package installs, setup requires the pinned CLI's exit 0 AND
     const live = join(home, ".pi", "agent");
     assert.ok(r.stderr.includes(`retry: ${reinstallCommand(live, [join(INSTALL, "setup.sh"), "--apply", "--target", live])}   # deletes and re-clones`), `${what}: ${r.stderr}`);
     assert.match(r.stderr, /first clear what made npm skip it/, what);
-    assert.equal(existsSync(join(home, ".local/bin/pr-note")), false, `${what}: stops before the helper installs`);
+    assert.equal(existsSync(join(home, ".local/bin/pr-steer")), false, `${what}: stops before the pr-steer install`);
   }
 });
 

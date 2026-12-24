@@ -27,7 +27,7 @@ adaptivity for a single-owner print.
 The package half: `pi install git:github.com/tribble/pawprint`, then
 `pi config` to disable the extensions you don't want (or list the ones you do
 under the package entry in `settings.json`). Each extension's header comment
-says what it does and what it needs (`herdr`, `pr-watch`, …).
+says what it does and what it needs (`herdr`, `pi-intercom`, …).
 
 My default Pi theme is `system`, generated from Ghostty's built-in
 `Modus Vivendi Tinted` palette. Herdr's custom chrome uses Pi's generated
@@ -39,7 +39,7 @@ The config half is one person's choices, but pieces of it stand alone. The
 catalog is `manifest.json`'s `about` map — one entry per shipped file:
 
 - `does` — what the file does.
-- `needs` — what it needs: installed tools (`herdr`, `pr-watch`, `pi-intercom`,
+- `needs` — what it needs: installed tools (`herdr`, `pi-intercom`,
   the Cloudflare gateway) or another catalog path. A file with no `needs`
   stands alone.
 - `personal: true` — my own choices (models, gateway, rules, repo paths), not
@@ -306,49 +306,42 @@ Legacy claims bind native UUID and canonical parent file. Only that owner may re
 a recorded pre-pane failure. Any pane/start attempt or uncertain identity keeps the claim.
 Release removes only the claim, never Git state. No stale reclaim or launcher cleanup.
 
-Before live cutover, migrate PR companions to the standalone client and re-register
-tracked PRs against their standalone IDs. Old broker targets cannot reach standalone peers.
+Old broker targets cannot reach standalone peers.
 Preserve saved child histories and verify the live transition before removing any old clone.
 
-## PR helper CLIs
+## pr-steer
 
-Normal `setup.sh --apply` and `--all` copy `scripts/pr-note` and `scripts/pr-steer`
-to `~/.local/bin` with executable permissions, after package installation. Add that
-directory to PATH. Symlinked and hardlinked destinations are refused. `--only`,
-`--config-only`, `--dry-run` and alternate targets do not install helpers.
+Normal `setup.sh --apply` and `--all` copy `scripts/pr-steer` to `~/.local/bin`
+with executable permissions, after package installation. Add that directory to PATH. Symlinked and hardlinked destinations are refused. `--only`,
+`--config-only`, `--dry-run` and alternate targets do not install it.
 
-The helpers use the installed pinned standalone client's own `tsx` loader.
+It uses the installed pinned standalone client's own `tsx` loader.
 Its default location is `<agent-dir>/git/github.com/nicobailon/pi-intercom`;
 `PI_CODING_AGENT_DIR` selects the agent directory and `PI_INTERCOM_HOME` can select
 a custom standalone installation. No bundled client is loaded.
 
-`pr-note --list` lists live recipients. `pr-note --resolve <exact-name>` returns
-an ID and refuses ambiguous names. `pr-steer --to <ID> --body <text>` sends watcher
-updates; `pr-note --help` documents editor notes, JSON input and recipient precedence.
-Both helpers preflight the exact ID against connected sessions before sending.
+`pr-steer --to <ID> --body <text>` sends a one-shot steer. Before sending, it checks
+that `<ID>` is the full ID of a connected session, shown by the target session's
+intercom status; names and ID prefixes fail that check.
 Broker delivery is not proof that the recipient acted on the message.
-An owner and its native leaf can share cwd. Directory inference then refuses ambiguity;
-use `--to <UUID>` or existing recorded PR ownership. Recipient precedence is unchanged.
 
 ### Coordinated migration
 
 Keep pawprint before standalone Intercom in the package list so the native UUID
 identity claim wins over stable-ID environment/config sentinels. Never load both
 Intercom extensions. A floating pawprint update can update the launcher before
-settings and helpers: coordinate publication and apply as one parent-owned rollout.
+settings and `pr-steer`: coordinate publication and apply as one parent-owned rollout.
 
 Before rollout, verify an isolated source-loaded native hierarchy with authenticated
-models, UUID identity, sequential worker/fresh-review closure and real helper delivery.
+models, UUID identity, sequential worker/fresh-review closure and real `pr-steer` delivery.
 Also verify the model auto-project-pane guard is active in the loaded candidate.
 Compare configured broker socket/PID namespaces first. Bundled defaults use the OS temp
 namespace (`/tmp/pi-intercom-<uid>` on this Mac); standalone defaults use
 `<agent-dir>/intercom`. These are disjoint here. Do not kill or clean up a broker on an
-assumed collision. Disjoint sessions and helpers cannot message each other.
+assumed collision. Disjoint sessions and `pr-steer` cannot message each other.
 Retain old clones and saved histories until loaded sessions and continuations are
 accounted for. `/reload` neither upgrades the SDK nor migrates saved child bindings.
-After apply, start fresh sessions and re-register every watched PR with its verified
-new standalone UUID using `pr-watch track owner/repo#N --agent <UUID>`.
-Verify delivery to that recorded recipient. Watcher polling is unchanged.
+After apply, start fresh sessions and verify `pr-steer` delivery to their new standalone UUIDs.
 
 ## Fresh machine (mine)
 
@@ -365,7 +358,7 @@ pin; pi via npm if no `pi` exists yet), then applies the print onto
 `~/.pi/agent`, a **plain directory** (never a git worktree), then installs
 every package the applied `settings.json` declares (native `pi install
 <source> --no-approve` each, in order), checks the pinned agent-browser CLI,
-installs the PR helper CLIs, then runs the rest of the machine machinery.
+installs `pr-steer`, then runs the rest of the machine machinery.
 The browser tool's CLI is the exact upstream platform package that pawprint's
 `package.json` pins as an optional dependency (macOS and glibc Linux, x64 and arm64;
 tested on macOS arm64). `pi install git:github.com/tribble/pawprint` installs it from
@@ -427,7 +420,7 @@ any target/source path is refused outright — use an absolute path without
 `..` — and a newline in a target is refused (it would silently truncate the
 path).
 Re-runs are idempotent. `setup.sh --apply` is the apply plus the package
-and PR helper installs; it never bootstraps, so it preflights pi's required modules and
+and `pr-steer` installs; it never bootstraps, so it preflights pi's required modules and
 exports before any managed write and refuses if they are missing. A failed
 install exits nonzero naming the failed source, the config stays applied, and
 the printed retry preserves the original mode — `--all` after a failed `--all`

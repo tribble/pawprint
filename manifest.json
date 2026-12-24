@@ -23,7 +23,7 @@
   "about": {
     "AGENTS.md": {
       "does": "pi's global instructions — the rules every session on this machine follows",
-      "needs": ["herdr", "pi-intercom", "pr-watch"],
+      "needs": ["herdr", "pi-intercom"],
       "personal": true
     },
     "mcp.json": {
