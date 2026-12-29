@@ -89,7 +89,7 @@ test("models.json: Opus/Sonnet 5.6 compose without a catalog cache on the Anthro
     assert.equal(m.contextWindow, 320000, `${id} capped like its predecessor`);
     assert.equal(m.maxTokens, 128000);
     assert.deepEqual(m.inputLimits, { images: { resize: { maxWidth: 2000, maxHeight: 2000, maxBytes: 4718592, jpegQuality: 80 } } }, `${id} catalog image limits kept`);
-    assert.deepEqual(m.compat, { sendSessionAffinityHeaders: true, forceAdaptiveThinking: true, supportsTemperature: false }, `${id} gateway compat, no fallback`);
+    assert.deepEqual(m.compat, { sendSessionAffinityHeaders: true, forceAdaptiveThinking: true, supportsTemperature: false, ...(id === "claude-opus-5-6" ? { supportsMidConvoEffort: true } : {}) }, `${id} gateway compat, no fallback`);
     assert.deepEqual(m.levels, ["low", "medium", "high", "xhigh", "max"], `${id} thinking levels: worker high, reviewer xhigh`);
   }
 });
